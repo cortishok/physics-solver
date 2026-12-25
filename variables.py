@@ -1,4 +1,36 @@
+# variables.py
+from __future__ import annotations
+
 from enum import Enum
+from typing import Iterable
+
+
+class ThermoProcess(Enum):
+    ISOCHORIC = "isochoric"    # V = const
+    ISOBARIC = "isobaric"      # p = const
+    ISOTHERMAL = "isothermal"  # T = const
+    ADIABATIC = "adiabatic"    # Q = 0
+
+
+STRING_TO_PROCESS: dict[str, ThermoProcess] = {
+    "isochoric": ThermoProcess.ISOCHORIC,
+    "изохорный": ThermoProcess.ISOCHORIC,
+    "изохора": ThermoProcess.ISOCHORIC,
+    "v=const": ThermoProcess.ISOCHORIC,
+    "isobaric": ThermoProcess.ISOBARIC,
+    "изобарный": ThermoProcess.ISOBARIC,
+    "изобара": ThermoProcess.ISOBARIC,
+    "p=const": ThermoProcess.ISOBARIC,
+    "isothermal": ThermoProcess.ISOTHERMAL,
+    "изотермический": ThermoProcess.ISOTHERMAL,
+    "изотерма": ThermoProcess.ISOTHERMAL,
+    "t=const": ThermoProcess.ISOTHERMAL,
+    "adiabatic": ThermoProcess.ADIABATIC,
+    "адиабатный": ThermoProcess.ADIABATIC,
+    "адиабатический": ThermoProcess.ADIABATIC,
+    "адиабата": ThermoProcess.ADIABATIC,
+    "q=0": ThermoProcess.ADIABATIC,
+}
 
 
 class Variable(Enum):
@@ -68,6 +100,25 @@ class Variable(Enum):
     LATENT_VAP = "L_vap"
     MOLAR_MASS = "M_mol"
     AMOUNT_SUBSTANCE = "nu_mol"
+    CONCENTRATION = "n_conc"
+    MOLECULE_MASS = "m0"
+    V_RMS = "v_rms"
+    E_K_AVG = "E_k_avg"
+    INTERNAL_ENERGY = "U_int"
+    DELTA_U = "delta_U"
+    DEGREES_OF_FREEDOM = "i_deg"
+    ADIABATIC_INDEX = "gamma_ad"
+    C_V = "C_V"
+    C_P = "C_p"
+    C_V_MOLAR = "C_V_mol"
+    C_P_MOLAR = "C_p_mol"
+    PRESSURE_1 = "p1"
+    PRESSURE_2 = "p2"
+    VOLUME_1 = "V1"
+    VOLUME_2 = "V2"
+    TEMP_1 = "T1"
+    TEMP_2 = "T2"
+    DELTA_V = "delta_V"
 
     # --- Электродинамика и Магнетизм ---
     CHARGE = "q"
@@ -101,6 +152,8 @@ class Variable(Enum):
     PLANCK = "h_planck"
     ELEM_CHARGE = "e_charge"
     GAS_CONSTANT = "R_gas"
+    BOLTZMANN = "k_boltzmann"
+    AVOGADRO = "N_A"
 
 
 # Канонические отображаемые имена
@@ -111,6 +164,16 @@ VARIABLE_DISPLAY_NAMES.update({
     Variable.A_FUNC: "a(t)",
     Variable.F_FUNC: "F(t)",
     Variable.AREA: "S",
+    Variable.PRESSURE: "p",
+    Variable.CONCENTRATION: "n",
+    Variable.INTERNAL_ENERGY: "U",
+    Variable.DELTA_U: "ΔU",
+    Variable.DELTA_TEMP: "ΔT",
+    Variable.DELTA_V: "ΔV",
+    Variable.DEGREES_OF_FREEDOM: "i",
+    Variable.ADIABATIC_INDEX: "γ",
+    Variable.AMOUNT_SUBSTANCE: "ν",
+    Variable.MOLAR_MASS: "M",
 })
 
 # Единицы измерения СИ для вывода ответа
@@ -168,6 +231,25 @@ VARIABLE_UNITS = {
     Variable.LATENT_VAP: "Дж/кг",
     Variable.MOLAR_MASS: "кг/моль",
     Variable.AMOUNT_SUBSTANCE: "моль",
+    Variable.CONCENTRATION: "м⁻³",
+    Variable.MOLECULE_MASS: "кг",
+    Variable.V_RMS: "м/с",
+    Variable.E_K_AVG: "Дж",
+    Variable.INTERNAL_ENERGY: "Дж",
+    Variable.DELTA_U: "Дж",
+    Variable.DEGREES_OF_FREEDOM: "",
+    Variable.ADIABATIC_INDEX: "",
+    Variable.C_V: "Дж/К",
+    Variable.C_P: "Дж/К",
+    Variable.C_V_MOLAR: "Дж/(моль·К)",
+    Variable.C_P_MOLAR: "Дж/(моль·К)",
+    Variable.PRESSURE_1: "Па",
+    Variable.PRESSURE_2: "Па",
+    Variable.VOLUME_1: "м³",
+    Variable.VOLUME_2: "м³",
+    Variable.TEMP_1: "К",
+    Variable.TEMP_2: "К",
+    Variable.DELTA_V: "м³",
     Variable.CHARGE: "Кл",
     Variable.CURRENT: "А",
     Variable.VOLTAGE: "В",
@@ -193,7 +275,7 @@ VARIABLE_UNITS = {
 }
 
 # Словарь синонимов и алиасов для ввода пользователя
-STRING_TO_VARIABLE = {}
+STRING_TO_VARIABLE: dict[str, Variable] = {}
 for _v in Variable:
     STRING_TO_VARIABLE[_v.value] = _v
     STRING_TO_VARIABLE[_v.name] = _v
@@ -227,9 +309,35 @@ STRING_TO_VARIABLE.update({
     "S_pl": Variable.AREA,
     "Area": Variable.AREA,
     "area": Variable.AREA,
-    # Термодинамика
+    # МКТ и термодинамика
     "c_heat": Variable.SPECIFIC_HEAT,
     "L": Variable.LATENT_VAP,
+    "M": Variable.MOLAR_MASS,
+    "n": Variable.CONCENTRATION,
+    "m_0": Variable.MOLECULE_MASS,
+    "v_kv": Variable.V_RMS,
+    "v_кв": Variable.V_RMS,
+    "Ek_avg": Variable.E_K_AVG,
+    "E_avg": Variable.E_K_AVG,
+    "dU": Variable.DELTA_U,
+    "ΔU": Variable.DELTA_U,
+    "dT": Variable.DELTA_TEMP,
+    "ΔT": Variable.DELTA_TEMP,
+    "dV": Variable.DELTA_V,
+    "ΔV": Variable.DELTA_V,
+    "i": Variable.DEGREES_OF_FREEDOM,
+    "gamma": Variable.ADIABATIC_INDEX,
+    "γ": Variable.ADIABATIC_INDEX,
+    "Cv": Variable.C_V,
+    "Cp": Variable.C_P,
+    "Cv_mol": Variable.C_V_MOLAR,
+    "Cp_mol": Variable.C_P_MOLAR,
+    "p_1": Variable.PRESSURE_1,
+    "p_2": Variable.PRESSURE_2,
+    "V_1": Variable.VOLUME_1,
+    "V_2": Variable.VOLUME_2,
+    "T_1": Variable.TEMP_1,
+    "T_2": Variable.TEMP_2,
     # Электродинамика и Кванты
     "q_charge": Variable.CHARGE,
     "U_volt": Variable.VOLTAGE,
@@ -237,78 +345,53 @@ STRING_TO_VARIABLE.update({
     "L_ind": Variable.INDUCTANCE,
     "nu": Variable.FREQ_LIGHT,
     "nu_freq": Variable.FREQ_LIGHT,
+    "ν": Variable.AMOUNT_SUBSTANCE,
 })
 
+
 # =====================================================================
-# СЛОВАРЬ ДЛЯ УМНОГО ПОИСКА И АВТОКОМПЛИТА В ИНТЕРФЕЙСЕ (UI)
+# КОНТЕКСТНОЕ РАЗРЕШЕНИЕ КОЛЛИЗИЙ ПЕРЕМЕННЫХ ЕГЭ (R, S, L, T, p/P, nu, N, U)
 # =====================================================================
-UI_SUGGESTIONS = {
-    # Механика и Кинематика
-    "m": "Масса тела (m)",
-    "m1": "Масса первого тела (m1)",
-    "m2": "Масса второго тела (m2)",
-    "v": "Скорость конечная (v)",
-    "v0": "Скорость начальная (v0)",
-    "t": "Время движения / процесса (t)",
-    "S": "Путь / Перемещение (S)",
-    "a": "Ускорение (a)",
-    "h": "Высота (h)",
-    "R_radius": "Радиус кривизны / траектории (R_radius)",
-    "alpha": "Угол наклона в градусах (alpha)",
-    "mu": "Коэффициент трения (mu)",
 
-    # Силы и Энергия
-    "F": "Сила равнодействующая (F)",
-    "F_pull": "Сила тяги (F_pull)",
-    "F_tr": "Сила трения (F_tr)",
-    "N_norm": "Сила нормальной реакции (N_norm)",
-    "T_tension": "Сила натяжения нити (T_tension)",
-    "P_weight": "Вес тела (P_weight)",
-    "k": "Жесткость пружины (k)",
-    "x_spring": "Деформация пружины (x_spring)",
-    "p": "Импульс тела (p)",
-    "E_k": "Кинетическая энергия (E_k)",
-    "E_p": "Потенциальная энергия (E_p)",
-    "E_mech": "Полная механическая энергия (E_mech)",
-    "A": "Механическая работа (A)",
-    "N_power": "Механическая мощность (N_power)",
-    "eta": "КПД в долях или % (eta)",
-
-    # Термодинамика
-    "Q": "Количество теплоты (Q)",
-    "c": "Удельная теплоемкость (c)",
-    "delta_T": "Изменение температуры (delta_T)",
-    "L_vap": "Удельная теплота парообразования (L_vap)",
-    "m_rod": "Масса нагреваемого стержня (m_rod)",
-
-    # Электричество и Магнетизм
-    "I": "Сила тока (I)",
-    "U": "Напряжение (U)",
-    "R": "Электрическое сопротивление (R)",
-    "P_el": "Электрическая мощность (P_el)",
-    "Q_joule": "Теплота Джоуля-Ленца (Q_joule)",
-    "q_charge": "Электрический заряд (q_charge)",
-    "B": "Магнитная индукция (B)",
-    "l": "Длина проводника в магнитном поле (l)",
-    "S_area": "Площадь контура / сечения (S_area)",
-    "Phi": "Магнитный поток (Phi)",
-    "E_ind": "ЭДС индукции (E_ind)",
-    "L_ind": "Индуктивность катушки (L_ind)",
-    "C": "Электроемкость конденсатора (C)",
-    "T_thomson": "Период колебаний контура (T_thomson)",
-
-    # Матанализ (Функции)
-    "x(t)": "Уравнение координаты от времени x(t)",
-    "v(t)": "Уравнение скорости от времени v(t)",
-    "a(t)": "Уравнение ускорения от времени a(t)",
-
-    # Кванты и Микромир
-    "nu_freq": "Частота излучения (nu_freq)",
-    "A_vyh": "Работа выхода электронов (A_vyh)",
-    "E_ph": "Энергия фотона (E_ph)",
-    "U_stop": "Запирающее напряжение (U_stop)",
-    "p_photons": "Импульс фотонов (p_photons)",
-    "N_particles": "Число частиц / фотонов (N_particles)",
-    "lambda_decay": "Постоянная радиоактивного распада (lambda_decay)",
-    "A_act": "Активность радиоактивного источника (A_act)",
+_THERMO_CONTEXT_KEYS = {
+    "T", "T1", "T2", "delta_T", "dT", "V", "V1", "V2", "delta_V", "dV",
+    "P_press", "p1", "p2", "nu_mol", "M", "M_mol", "n_conc", "n",
+    "v_rms", "v_kv", "E_k_avg", "U_int", "delta_U", "dU", "Q", "i", "i_deg",
+    "C_V", "C_p", "gamma", "gamma_ad", "process",
 }
+_ELECTRIC_CONTEXT_KEYS = {
+    "I", "U", "U_volt", "R", "R_ohm", "P_el", "Q_joule", "q", "q_charge",
+    "B", "Phi", "E_ind", "E_emf", "C", "L_ind", "T_thomson",
+}
+_ROTATION_CONTEXT_KEYS = {
+    "omega", "freq_rot", "T_period", "R_radius", "r",
+}
+_QUANTUM_CONTEXT_KEYS = {
+    "lambda_wave", "A_vyh", "E_ph", "U_stop", "p_photons", "lambda_decay", "A_act",
+}
+
+
+def resolve_variable_name(
+    raw_name: str,
+    raw_value_str: str = "",
+    context_keys: Iterable[str] | None = None,
+) -> Variable | None:
+    """
+    Разрешает имя переменной с учётом единиц измерения в значении и контекста остальных величин.
+    Закрывает основные коллизии ЕГЭ: R, S, L, T, p/P, nu, N, U.
+    """
+    name = raw_name.strip()
+    val = str(raw_value_str).strip()
+    ctx = {str(k).strip() for k in (context_keys or ())}
+
+    if name == "R":
+        if any(u in val for u in ("Ом", "кОм", "МОм", "мОм")):
+            return Variable.RESISTANCE
+        if any(u in val for u in ("м", "см", "мм", "км")):
+            return Variable.RADIUS
+        if ctx & _ROTATION_CONTEXT_KEYS and not (ctx & _ELECTRIC_CONTEXT_KEYS):
+            return Variable.RADIUS
+        return Variable.RESISTANCE
+
+    if name == "S":
+        if any(u in val for u in ("м2", "м^2", "м²", "см2", "см^2", "см²", "

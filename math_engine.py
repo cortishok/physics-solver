@@ -541,6 +541,23 @@ STRICTLY_POSITIVE_VARS: set[Variable] = {
     Variable.WAVELENGTH,
     Variable.FREQ_LIGHT,
     Variable.PHOTON_ENERGY,
+    # МКТ и термодинамика (новые величины)
+    Variable.CONCENTRATION,
+    Variable.MOLECULE_MASS,
+    Variable.V_RMS,
+    Variable.E_K_AVG,
+    Variable.DEGREES_OF_FREEDOM,
+    Variable.ADIABATIC_INDEX,
+    Variable.C_V,
+    Variable.C_P,
+    Variable.C_V_MOLAR,
+    Variable.C_P_MOLAR,
+    Variable.PRESSURE_1,
+    Variable.PRESSURE_2,
+    Variable.VOLUME_1,
+    Variable.VOLUME_2,
+    Variable.TEMP_1,
+    Variable.TEMP_2,
 }
 
 # Величины, которые физически >= 0

@@ -394,4 +394,190 @@ def resolve_variable_name(
         return Variable.RESISTANCE
 
     if name == "S":
-        if any(u in val for u in ("м2", "м^2", "м²", "см2", "см^2", "см²", "
+        if any(u in val for u in ("м2", "м^2", "м²", "см2", "см^2", "см²", "мм2", "мм^2", "мм²")):
+            return Variable.AREA
+        if ctx & {"B", "Phi", "P_press", "F_arch"} and not (ctx & {"v", "v0", "a", "t"}):
+            return Variable.AREA
+        return Variable.DISPLACEMENT
+
+    if name == "L":
+        if any(u in val for u in ("Гн", "мГн", "мкГн")):
+            return Variable.INDUCTANCE
+        if any(u in val for u in ("Дж/кг", "кДж/кг", "МДж/кг")):
+            return Variable.LATENT_VAP
+        if ctx & _ELECTRIC_CONTEXT_KEYS:
+            return Variable.INDUCTANCE
+        return Variable.LATENT_VAP
+
+    if name == "T":
+        if any(u in val for u in ("К", "K", "°C", "°С", "℃")):
+            return Variable.TEMP
+        if any(u in val for u in ("Н", "кН", "мН")):
+            return Variable.TENSION
+        if any(u in val for u in ("с", "мс", "мин", "ч")):
+            return Variable.THOMSON_PERIOD if (ctx & {"L_ind", "C"}) else Variable.PERIOD
+        if ctx & _THERMO_CONTEXT_KEYS:
+            return Variable.TEMP
+        if ctx & {"L_ind", "C"}:
+            return Variable.THOMSON_PERIOD
+        if ctx & _ROTATION_CONTEXT_KEYS:
+            return Variable.PERIOD
+        return Variable.TEMP
+
+    if name in ("p", "P"):
+        if any(u in val for u in ("Па", "кПа", "МПа", "гПа", "атм", "atm", "мм.рт.ст.")):
+            return Variable.PRESSURE
+        if any(u in val for u in ("Вт", "кВт", "МВт", "мВт")):
+            return Variable.POWER_EL if (ctx & _ELECTRIC_CONTEXT_KEYS) else Variable.POWER_MECH
+        if any(u in val for u in ("кг·м/с", "кг*м/с")):
+            return Variable.MOMENTUM
+        if any(u in val for u in ("Н", "кН", "мН")):
+            return Variable.WEIGHT
+        if ctx & _THERMO_CONTEXT_KEYS:
+            return Variable.PRESSURE
+        if name == "P" and (ctx & _ELECTRIC_CONTEXT_KEYS):
+            return Variable.POWER_EL
+        return Variable.MOMENTUM if name == "p" else Variable.WEIGHT
+
+    if name in ("nu", "ν"):
+        if any(u in val for u in ("моль", "ммоль", "кмоль")):
+            return Variable.AMOUNT_SUBSTANCE
+        if any(u in val for u in ("Гц", "кГц", "МГц", "ГГц", "ТГц", "с^-1", "с⁻¹", "1/с")):
+            return Variable.FREQ_LIGHT
+        if ctx & _THERMO_CONTEXT_KEYS:
+            return Variable.AMOUNT_SUBSTANCE
+        if ctx & _QUANTUM_CONTEXT_KEYS:
+            return Variable.FREQ_LIGHT
+        return Variable.AMOUNT_SUBSTANCE if name == "ν" else Variable.FREQ_LIGHT
+
+    if name == "N":
+        if any(u in val for u in ("Вт", "кВт", "МВт", "мВт")):
+            return Variable.POWER_MECH
+        if any(u in val for u in ("Н", "кН", "мН")):
+            return Variable.NORMAL_FORCE
+        if ctx & (_THERMO_CONTEXT_KEYS | _QUANTUM_CONTEXT_KEYS):
+            return Variable.PARTICLES_COUNT
+        if ctx & {"A", "t", "eta"} and not (ctx & {"mu", "F_tr", "alpha"}):
+            return Variable.POWER_MECH
+        return Variable.NORMAL_FORCE
+
+    if name == "U":
+        if any(u in val for u in ("Дж", "кДж", "МДж", "мДж")):
+            return Variable.INTERNAL_ENERGY
+        if any(u in val for u in ("В", "мВ", "кВ", "МВ")):
+            return Variable.VOLTAGE
+        if ctx & _THERMO_CONTEXT_KEYS and not (ctx & _ELECTRIC_CONTEXT_KEYS):
+            return Variable.INTERNAL_ENERGY
+        return Variable.VOLTAGE
+
+    return STRING_TO_VARIABLE.get(name)
+
+
+# =====================================================================
+# СЛОВАРЬ ДЛЯ УМНОГО ПОИСКА И АВТОКОМПЛИТА В ИНТЕРФЕЙСЕ (UI)
+# =====================================================================
+UI_SUGGESTIONS = {
+    # Механика и Кинематика
+    "m": "Масса тела (m)",
+    "m1": "Масса первого тела (m1)",
+    "m2": "Масса второго тела (m2)",
+    "v": "Скорость конечная (v)",
+    "v0": "Скорость начальная (v0)",
+    "t": "Время движения / процесса (t)",
+    "t_start": "Начальный момент времени (t_start)",
+    "t_end": "Конечный момент времени (t_end)",
+    "S": "Путь / Перемещение (S)",
+    "a": "Ускорение (a)",
+    "h": "Высота (h)",
+    "R_radius": "Радиус кривизны / траектории (R_radius)",
+    "alpha": "Угол наклона в градусах (alpha)",
+    "omega": "Угловая скорость (omega)",
+    "freq_rot": "Частота вращения (freq_rot)",
+    "T_period": "Период вращения / колебаний (T_period)",
+    "mu": "Коэффициент трения (mu)",
+
+    # Силы и Энергия
+    "F": "Сила равнодействующая (F)",
+    "F_pull": "Сила тяги (F_pull)",
+    "F_tr": "Сила трения (F_tr)",
+    "N_norm": "Сила нормальной реакции (N_norm)",
+    "T_tension": "Сила натяжения нити (T_tension)",
+    "P_weight": "Вес тела (P_weight)",
+    "k": "Жесткость пружины (k)",
+    "x_spring": "Деформация пружины (x_spring)",
+    "p": "Импульс тела (p)",
+    "rho": "Плотность вещества / газа (rho)",
+    "V": "Объем (V)",
+    "E_k": "Кинетическая энергия (E_k)",
+    "E_p": "Потенциальная энергия (E_p)",
+    "E_mech": "Полная механическая энергия (E_mech)",
+    "A": "Работа механическая / газа (A)",
+    "N_power": "Механическая мощность (N_power)",
+    "eta": "КПД в долях или % (eta)",
+
+    # МКТ и Термодинамика
+    "P_press": "Давление газа (P_press / p)",
+    "T": "Абсолютная температура (T)",
+    "delta_T": "Изменение температуры (delta_T)",
+    "nu_mol": "Количество вещества (nu_mol)",
+    "M_mol": "Молярная масса (M_mol / M)",
+    "n_conc": "Концентрация молекул (n_conc / n)",
+    "m0": "Масса одной молекулы (m0)",
+    "v_rms": "Среднеквадратичная скорость молекул (v_rms)",
+    "E_k_avg": "Средняя кинетическая энергия молекулы (E_k_avg)",
+    "U_int": "Внутренняя энергия газа (U_int)",
+    "delta_U": "Изменение внутренней энергии (delta_U)",
+    "Q": "Количество теплоты (Q)",
+    "c": "Удельная теплоемкость (c)",
+    "L_vap": "Удельная теплота парообразования (L_vap)",
+    "lambda_melt": "Удельная теплота плавления (lambda_melt)",
+    "m_rod": "Масса нагреваемого стержня (m_rod)",
+    "i_deg": "Число степеней свободы газа (i_deg: 3 или 5)",
+    "gamma_ad": "Показатель адиабаты (gamma_ad)",
+    "C_V": "Изохорная теплоемкость газа (C_V)",
+    "C_p": "Изобарная теплоемкость газа (C_p)",
+    "C_V_mol": "Молярная изохорная теплоемкость (C_V_mol)",
+    "C_p_mol": "Молярная изобарная теплоемкость (C_p_mol)",
+    "p1": "Начальное давление (p1)",
+    "p2": "Конечное давление (p2)",
+    "V1": "Начальный объем (V1)",
+    "V2": "Конечный объем (V2)",
+    "T1": "Начальная температура (T1)",
+    "T2": "Конечная температура (T2)",
+    "delta_V": "Изменение объема (delta_V)",
+    "process": "Тип процесса (изохорный / изобарный / изотермический / адиабатный)",
+
+    # Электричество и Магнетизм
+    "I": "Сила тока (I)",
+    "U": "Напряжение (U)",
+    "R": "Электрическое сопротивление (R)",
+    "P_el": "Электрическая мощность (P_el)",
+    "Q_joule": "Теплота Джоуля-Ленца (Q_joule)",
+    "q_charge": "Электрический заряд (q_charge)",
+    "B": "Магнитная индукция (B)",
+    "l": "Длина проводника в магнитном поле (l)",
+    "S_area": "Площадь контура / сечения (S_area)",
+    "Phi": "Магнитный поток (Phi)",
+    "E_ind": "ЭДС индукции (E_ind)",
+    "E_emf": "ЭДС источника тока (E_emf)",
+    "L_ind": "Индуктивность катушки (L_ind)",
+    "C": "Электроемкость конденсатора (C)",
+    "T_thomson": "Период колебаний контура (T_thomson)",
+
+    # Матанализ (Функции)
+    "x(t)": "Уравнение координаты от времени x(t)",
+    "v(t)": "Уравнение скорости от времени v(t)",
+    "a(t)": "Уравнение ускорения от времени a(t)",
+    "F(t)": "Уравнение силы от времени F(t)",
+
+    # Кванты и Микромир
+    "nu_freq": "Частота излучения (nu_freq)",
+    "lambda_wave": "Длина волны (lambda_wave)",
+    "A_vyh": "Работа выхода электронов (A_vyh)",
+    "E_ph": "Энергия фотона (E_ph)",
+    "U_stop": "Запирающее напряжение (U_stop)",
+    "p_photons": "Импульс фотонов (p_photons)",
+    "N_particles": "Число частиц / молекул / фотонов (N_particles)",
+    "lambda_decay": "Постоянная радиоактивного распада (lambda_decay)",
+    "A_act": "Активность радиоактивного источника (A_act)",
+}

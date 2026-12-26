@@ -11,36 +11,31 @@ import flet as ft
 
 import solver
 from themes import (
-    ACCENT_PRESETS,
+    BASE_THEMES,
+    DECOR_STYLE_LABELS,
+    DENSITY_OPTIONS,
+    FPS_OPTIONS,
     GARLAND_PALETTES,
-    SNOW_COLOR_PRESETS,
-    THEMES,
+    GARLAND_PALETTE_LABELS,
+    OPACITY_OPTIONS,
+    PARTICLE_TINT_LABELS,
+    PARTICLE_TINT_PRESETS,
+    SEASON_LABELS,
+    SIZE_OPTIONS,
+    SPEED_OPTIONS,
+    WIND_OPTIONS,
+    WINTER_STYLE_LABELS,
     build_flet_theme,
+    hex_to_hsv,
+    hex_with_alpha,
+    hsv_to_hex,
     load_theme_prefs,
+    make_accent_garland,
+    resolve_accent,
     save_theme_prefs,
 )
 from variables import UI_SUGGESTIONS
 
-
-FESTIVE_STYLE_LABELS: dict[str, str] = {
-    "garland": "Снежная шапка + гирлянда",
-    "frost": "Морозная (лёд и иней)",
-    "warm": "Тёплая гирлянда",
-    "aurora": "Северное сияние",
-}
-
-GARLAND_PALETTE_LABELS: dict[str, str] = {
-    "assorted": "Новогоднее ассорти",
-    "gold": "Тёплое золото",
-    "neon": "Ледяной неон",
-}
-
-SNOW_COLOR_LABELS: dict[str, str] = {
-    "auto": "Авто (по теме)",
-    "white": "Белый",
-    "ice": "Ледяной голубой",
-    "warm": "Тёплый новогодний",
-}
 
 PROCESS_OPTIONS: tuple[tuple[str, str], ...] = (
     ("none", "Не указан (обычная задача)"),
@@ -77,16 +72,31 @@ EXAMPLE_TASKS: tuple[dict[str, str], ...] = (
     },
 )
 
+RAINBOW_GRADIENT_COLORS: list[str] = [
+    "#FF0000",
+    "#FFFF00",
+    "#00FF00",
+    "#00FFFF",
+    "#0000FF",
+    "#FF00FF",
+    "#FF0000",
+]
 
-def _hex_with_alpha(hex_color: str, alpha: float) -> str:
-    """Преобразует #RRGGBB + alpha [0..1] в #AARRGGBB для Flet."""
-    h = hex_color.lstrip("#")
-    if len(h) == 8:
-        h = h[2:]
-    if len(h) != 6:
-        return hex_color
-    a = max(0, min(255, int(round(alpha * 255))))
-    return f"#{a:02X}{h.upper()}"
+ICICLE_HEIGHTS: tuple[int, ...] = (10, 17, 9, 20, 13, 21, 11, 18, 10, 14)
+
+SAKURA_PALETTES: tuple[tuple[str, str], ...] = (
+    ("#FFC6DE", "#FF84B2"),
+    ("#FFECF5", "#FFACCE"),
+)
+
+AUTUMN_PALETTES: tuple[tuple[str, str], ...] = (
+    ("#FFD444", "#E88618"),
+    ("#FF8A2E", "#D03E1A"),
+    ("#EC484A", "#9E1C26"),
+)
+
+STAR_COLORS: tuple[str, ...] = ("#FFE06C", "#8EE0FF")
+HEART_COLORS: tuple[str, ...] = ("#FF91BE", "#F0488A", "#FF5E73")
 
 
 def _find_edited_line_index(prev_text: str, new_text: str) -> int:
@@ -106,7 +116,7 @@ def main(page: ft.Page) -> None:
     page.padding = 0
     try:
         page.window.width = 480
-        page.window.height = 840
+        page.window.height = 860
         page.window.min_width = 360
         page.window.min_height = 600
     except Exception:
@@ -116,143 +126,367 @@ def main(page: ft.Page) -> None:
     is_alive = [True]
 
     # Состояние физики и автокомплита
-    solver_mode = ["ege"]  # "ege" | "exact"
+    solver_mode = ["ege"]
     active_input_type: list[str | None] = [None]
     active_textfield: list[ft.TextField | None] = [None]
     active_line_idx = [0]
     prev_given_text = [""]
     settings_open = [False]
 
-    # Состояние анимации снега и гирлянды
-    snow_particles: list[dict[str, Any]] = []
-    snow_stack = ft.Stack(expand=True)
+    # Состояние движка Seasons Flow
+    particles: list[dict[str, Any]] = []
+    fx_stack = ft.Stack(expand=True)
     garland_bulbs: list[ft.Container] = []
-    garland_bar = ft.Container(visible=False, padding=ft.padding.only(top=4, bottom=2))
+    garland_bar = ft.Container(visible=False, padding=ft.padding.only(top=2, bottom=2))
+    icicles_bar = ft.Container(visible=False, padding=ft.padding.symmetric(horizontal=18))
 
     # -------------------------------------------------------------------------
-    # ХЕЛПЕРЫ ТЕКУЩЕЙ ПАЛИТРЫ
+    # ХЕЛПЕРЫ ПАЛИТРЫ И СЕЗОНОВ
     # -------------------------------------------------------------------------
     def get_palette():
         _, base = build_flet_theme(prefs)
-        accent = prefs.get("accent") or base.accent
-        is_ny = base.key == "newyear"
-        style = prefs.get("festive_style", "garland") if is_ny else "none"
-        return base, accent, is_ny, style
+        accent, accent_soft, on_accent = resolve_accent(prefs, base)
+        return base, accent, accent_soft, on_accent
 
-    def resolve_snow_hex() -> str:
-        base, _, _, _ = get_palette()
-        key = prefs.get("snow_color", "auto")
-        if key == "auto":
-            return base.snow_color
-        return SNOW_COLOR_PRESETS.get(key, "#FFFFFF")
+    def get_viewport() -> tuple[float, float]:
+        w = float(page.width or 480)
+        h = float(page.height or 840)
+        return max(320.0, w), max(480.0, h)
+
+    def resolve_tint_hex() -> str | None:
+        base, accent, _, _ = get_palette()
+        tint_key = prefs.get("particle_tint", "auto")
+        if tint_key == "accent":
+            return accent
+        if tint_key == "auto":
+            if prefs.get("season") == "winter":
+                return base.particle_auto_color
+            return None
+        return PARTICLE_TINT_PRESETS.get(tint_key)
 
     def resolve_garland_colors() -> tuple[str, ...]:
         pal_key = prefs.get("garland_palette", "assorted")
+        if pal_key == "accent":
+            _, accent, _, _ = get_palette()
+            h, s, v = hex_to_hsv(accent)
+            return make_accent_garland(h, s, v)
         return GARLAND_PALETTES.get(pal_key, GARLAND_PALETTES["assorted"])
 
-    def rebuild_garland() -> None:
-        _, _, is_ny, style = get_palette()
-        show = is_ny and bool(prefs.get("garland_enabled", True)) and style in ("garland", "warm")
+    # -------------------------------------------------------------------------
+    # ДЕКОР ПАНЕЛЕЙ (СНЕЖНАЯ ШАПКА, ГИРЛЯНДА, СОСУЛЬКИ)
+    # -------------------------------------------------------------------------
+    def rebuild_garland_and_icicles() -> None:
+        decor_on = bool(prefs.get("decor_enabled", True))
+        style = prefs.get("decor_style", "cap_garland")
+
+        # Гирлянда с мягким провисанием (как в Seasons Flow)
         garland_bulbs.clear()
-
-        if not show:
-            garland_bar.visible = False
-            garland_bar.content = None
-            return
-
-        colors = resolve_garland_colors()
-        count = 12
-        for i in range(count):
-            c = colors[i % len(colors)]
-            bulb = ft.Container(
-                width=9,
-                height=13,
-                border_radius=999,
-                bgcolor=c,
-                opacity=0.85,
-                margin=ft.margin.only(top=(i % 2) * 3),
-                shadow=ft.BoxShadow(
-                    blur_radius=10,
-                    spread_radius=1,
-                    color=_hex_with_alpha(c, 0.75),
-                ),
-            )
-            garland_bulbs.append(bulb)
-
-        garland_bar.content = ft.Row(
-            controls=garland_bulbs,
-            alignment=ft.MainAxisAlignment.SPACE_EVENLY,
-            spacing=2,
-        )
-        garland_bar.visible = True
-
-    def rebuild_snow() -> None:
-        _, _, is_ny, _ = get_palette()
-        snow_particles.clear()
-        snow_stack.controls.clear()
-
-        if not (is_ny and bool(prefs.get("snow_enabled", True))):
-            snow_stack.visible = False
-            return
-
-        width = float(page.width or 480)
-        height = float(page.height or 840)
-        density = int(prefs.get("snow_density", 36))
-        density = max(12, min(70, density))
-        size_mul = float(prefs.get("snow_size", 1.0))
-        base_opacity = float(prefs.get("snow_opacity", 0.75))
-        color = resolve_snow_hex()
-
-        for _ in range(density):
-            layer = random.choices((0, 1, 2), weights=(0.5, 0.35, 0.15))[0]
-            base_r = (3.5, 5.5, 8.0)[layer] * size_mul
-            speed_y = random.uniform(22.0, 38.0) * (0.7 + 0.45 * layer)
-            alpha = max(0.18, min(0.95, base_opacity * (0.55 + 0.22 * layer)))
-            x = random.uniform(0.0, width)
-            y = random.uniform(0.0, height)
-            is_crystal = layer == 2 and random.random() < 0.65
-
-            if is_crystal:
-                ctrl: ft.Control = ft.Text(
-                    "❄",
-                    size=max(9, int(base_r * 1.7)),
-                    color=_hex_with_alpha(color, alpha),
-                    left=x,
-                    top=y,
-                )
-            else:
-                ctrl = ft.Container(
-                    width=base_r,
-                    height=base_r,
+        show_garland = decor_on and style in ("cap_garland", "warm_garland")
+        if show_garland:
+            colors = resolve_garland_colors()
+            count = 11
+            for i in range(count):
+                u = i / float(count - 1)
+                sag = int(round(abs(math.sin(u * math.pi * 5.0)) * 5.0))
+                c = colors[i % len(colors)]
+                bulb = ft.Container(
+                    width=9,
+                    height=12,
                     border_radius=999,
-                    bgcolor=_hex_with_alpha(color, alpha),
-                    left=x,
-                    top=y,
-                    shadow=(
-                        ft.BoxShadow(
-                            blur_radius=base_r * 1.4,
-                            color=_hex_with_alpha(color, alpha * 0.6),
-                        )
-                        if layer >= 1
-                        else None
+                    bgcolor=c,
+                    opacity=0.88,
+                    margin=ft.margin.only(top=sag),
+                    shadow=ft.BoxShadow(
+                        blur_radius=10,
+                        spread_radius=1,
+                        color=hex_with_alpha(c, 0.78),
                     ),
                 )
+                garland_bulbs.append(bulb)
 
-            snow_particles.append(
+            garland_bar.content = ft.Row(
+                controls=garland_bulbs,
+                alignment=ft.MainAxisAlignment.SPACE_EVENLY,
+                spacing=2,
+            )
+            garland_bar.visible = True
+        else:
+            garland_bar.visible = False
+            garland_bar.content = None
+
+        # Сосульки под шапкой для стиля "Морозная (лёд и сосульки)"
+        show_icicles = decor_on and style == "frost_icicles"
+        if show_icicles:
+            icicle_controls: list[ft.Control] = []
+            for h_px in ICICLE_HEIGHTS:
+                w_px = 5 if h_px < 15 else 7
+                icicle_controls.append(
+                    ft.Container(
+                        width=w_px,
+                        height=h_px,
+                        border_radius=ft.border_radius.only(
+                            top_left=2,
+                            top_right=2,
+                            bottom_left=99,
+                            bottom_right=99,
+                        ),
+                        gradient=ft.LinearGradient(
+                            begin=ft.alignment.top_center,
+                            end=ft.alignment.bottom_center,
+                            colors=[
+                                hex_with_alpha("#EBF8FF", 0.82),
+                                hex_with_alpha("#AFDCFF", 0.45),
+                            ],
+                        ),
+                    )
+                )
+            icicles_bar.content = ft.Row(
+                controls=icicle_controls,
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            )
+            icicles_bar.visible = True
+        else:
+            icicles_bar.visible = False
+            icicles_bar.content = None
+
+    # -------------------------------------------------------------------------
+    # ДВИЖОК ЧАСТИЦ SEASONS FLOW (6 ТЕМ)
+    # -------------------------------------------------------------------------
+    def _build_particle_control(
+        season: str,
+        layer: int,
+        size_mul: float,
+        tint_hex: str | None,
+        winter_style: str,
+        x: float,
+        y: float,
+    ) -> tuple[ft.Control, float, float, float, float, float, bool]:
+        """Создаёт контрол частицы и возвращает параметры физики."""
+        if season == "rain":
+            speed_y = random.uniform(220.0, 340.0) * (0.75 + 0.25 * layer)
+            sway_amp = 0.0
+            sway_freq = 0.5
+            spin = 0.0
+            base_alpha = random.uniform(0.45, 0.85)
+            drop_w = max(1.8, (2.0 + 0.5 * layer) * size_mul)
+            drop_h = max(10.0, (13.0 + 5.0 * layer) * size_mul)
+            c_bot = tint_hex or "#EBF8FF"
+            c_mid = tint_hex or "#BFE8FF"
+            ctrl: ft.Control = ft.Container(
+                width=drop_w,
+                height=drop_h,
+                border_radius=999,
+                left=x,
+                top=y,
+                rotate=0.0,
+                gradient=ft.LinearGradient(
+                    begin=ft.alignment.top_center,
+                    end=ft.alignment.bottom_center,
+                    colors=[
+                        hex_with_alpha(c_mid, 0.0),
+                        hex_with_alpha(c_mid, 0.65),
+                        hex_with_alpha(c_bot, 0.95),
+                    ],
+                ),
+            )
+            return ctrl, speed_y, sway_amp, sway_freq, spin, base_alpha, False
+
+        if season == "spring":
+            speed_y = random.uniform(24.0, 52.0) * (0.75 + 0.22 * layer)
+            sway_amp = random.uniform(16.0, 34.0)
+            sway_freq = random.uniform(0.7, 1.45)
+            spin = random.uniform(-1.3, 1.3)
+            base_alpha = random.uniform(0.62, 0.95)
+            c1, c2 = random.choice(SAKURA_PALETTES)
+            if tint_hex:
+                c1, c2 = tint_hex, hex_with_alpha(tint_hex, 0.78)
+            w_px = (7.5 + 2.6 * layer) * size_mul
+            h_px = (11.5 + 3.8 * layer) * size_mul
+            ctrl = ft.Container(
+                width=w_px,
+                height=h_px,
+                left=x,
+                top=y,
+                rotate=random.uniform(0.0, math.tau),
+                border_radius=ft.border_radius.only(
+                    top_left=int(h_px),
+                    bottom_right=int(h_px),
+                    top_right=2,
+                    bottom_left=3,
+                ),
+                gradient=ft.LinearGradient(
+                    begin=ft.alignment.top_center,
+                    end=ft.alignment.bottom_center,
+                    colors=[c1, c2],
+                ),
+                shadow=ft.BoxShadow(
+                    blur_radius=6 * size_mul,
+                    color=hex_with_alpha(c1, 0.35),
+                ),
+            )
+            return ctrl, speed_y, sway_amp, sway_freq, spin, base_alpha, False
+
+        if season == "autumn":
+            speed_y = random.uniform(28.0, 58.0) * (0.75 + 0.22 * layer)
+            sway_amp = random.uniform(18.0, 36.0)
+            sway_freq = random.uniform(0.7, 1.45)
+            spin = random.uniform(-1.5, 1.5)
+            base_alpha = random.uniform(0.68, 0.96)
+            c1, c2 = random.choice(AUTUMN_PALETTES)
+            if tint_hex:
+                c1, c2 = tint_hex, hex_with_alpha(tint_hex, 0.80)
+            w_px = (9.0 + 3.0 * layer) * size_mul
+            h_px = (13.0 + 4.2 * layer) * size_mul
+            ctrl = ft.Container(
+                width=w_px,
+                height=h_px,
+                left=x,
+                top=y,
+                rotate=random.uniform(0.0, math.tau),
+                border_radius=ft.border_radius.only(
+                    top_left=int(h_px),
+                    bottom_right=int(h_px),
+                    top_right=1,
+                    bottom_left=1,
+                ),
+                gradient=ft.LinearGradient(
+                    begin=ft.alignment.top_left,
+                    end=ft.alignment.bottom_right,
+                    colors=[c1, c2],
+                ),
+            )
+            return ctrl, speed_y, sway_amp, sway_freq, spin, base_alpha, False
+
+        if season == "space":
+            speed_y = random.uniform(18.0, 44.0) * (0.75 + 0.22 * layer)
+            sway_amp = random.uniform(6.0, 14.0)
+            sway_freq = random.uniform(0.6, 1.2)
+            spin = random.uniform(-0.6, 0.6)
+            base_alpha = random.uniform(0.58, 0.95)
+            col = tint_hex or random.choice(STAR_COLORS)
+            glyph = random.choice(("✦", "✧", "★"))
+            f_sz = max(9, int(round((10 + 4 * layer) * size_mul)))
+            ctrl = ft.Text(
+                glyph,
+                size=f_sz,
+                color=col,
+                left=x,
+                top=y,
+                rotate=random.uniform(0.0, math.tau),
+            )
+            return ctrl, speed_y, sway_amp, sway_freq, spin, base_alpha, True
+
+        if season == "romance":
+            speed_y = random.uniform(22.0, 48.0) * (0.75 + 0.22 * layer)
+            sway_amp = random.uniform(10.0, 20.0)
+            sway_freq = random.uniform(0.65, 1.3)
+            spin = random.uniform(-0.5, 0.5)
+            base_alpha = random.uniform(0.60, 0.95)
+            col = tint_hex or random.choice(HEART_COLORS)
+            f_sz = max(10, int(round((11 + 4 * layer) * size_mul)))
+            ctrl = ft.Text(
+                "♥",
+                size=f_sz,
+                color=col,
+                left=x,
+                top=y,
+                rotate=random.uniform(-0.4, 0.4),
+            )
+            return ctrl, speed_y, sway_amp, sway_freq, spin, base_alpha, False
+
+        # Зима (по умолчанию): боке / снежинки / смешанный
+        speed_y = (22.0, 44.0, 72.0)[layer] * random.uniform(0.85, 1.25)
+        sway_amp = (7.0, 13.0, 20.0)[layer] * random.uniform(0.8, 1.2)
+        sway_freq = (0.8, 1.1, 1.4)[layer] * random.uniform(0.85, 1.15)
+        base_alpha = (0.48, 0.72, 0.92)[layer]
+        col = tint_hex or "#F0F7FF"
+
+        use_crystal = (
+            (winter_style == "crystals" and layer >= 1)
+            or (winter_style == "mixed" and (layer == 2 or (layer == 1 and random.random() < 0.4)))
+        )
+        if use_crystal:
+            spin = random.uniform(-0.85, 0.85)
+            f_sz = max(10, int(round((10 + 4.5 * layer) * size_mul)))
+            ctrl = ft.Text(
+                random.choice(("❄", "❅")),
+                size=f_sz,
+                color=col,
+                left=x,
+                top=y,
+                rotate=random.uniform(0.0, math.tau),
+            )
+        else:
+            spin = 0.0
+            diam = max(3.0, (3.4, 6.0, 9.5)[layer] * size_mul)
+            is_bokeh = (winter_style == "bokeh" and layer >= 1) or (layer == 2)
+            ctrl = ft.Container(
+                width=diam,
+                height=diam,
+                border_radius=999,
+                bgcolor=hex_with_alpha(col, 0.88 if not is_bokeh else 0.72),
+                left=x,
+                top=y,
+                shadow=(
+                    ft.BoxShadow(
+                        blur_radius=diam * (1.8 if is_bokeh else 0.9),
+                        spread_radius=0.5 if is_bokeh else 0.0,
+                        color=hex_with_alpha(col, 0.65 if is_bokeh else 0.35),
+                    )
+                    if layer >= 1
+                    else None
+                ),
+            )
+        return ctrl, speed_y, sway_amp, sway_freq, spin, base_alpha, False
+
+    def rebuild_particles() -> None:
+        particles.clear()
+        fx_stack.controls.clear()
+
+        if not bool(prefs.get("particles_enabled", True)):
+            fx_stack.visible = False
+            return
+
+        width, height = get_viewport()
+        season = prefs.get("season", "winter")
+        winter_style = prefs.get("winter_style", "mixed")
+        density = max(12, min(64, int(prefs.get("particle_density", 28))))
+        size_mul = float(prefs.get("particle_size", 1.0))
+        tint_hex = resolve_tint_hex()
+
+        for _ in range(density):
+            layer = random.choices((0, 1, 2), weights=(0.45, 0.37, 0.18))[0]
+            x = random.uniform(0.0, width)
+            y = random.uniform(0.0, height)
+            ctrl, speed_y, sway_amp, sway_freq, spin, base_alpha, twinkle = _build_particle_control(
+                season=season,
+                layer=layer,
+                size_mul=size_mul,
+                tint_hex=tint_hex,
+                winter_style=winter_style,
+                x=x,
+                y=y,
+            )
+            particles.append(
                 {
                     "ctrl": ctrl,
                     "x": x,
                     "y": y,
                     "layer": layer,
                     "speed_y": speed_y,
-                    "sway_amp": random.uniform(8.0, 22.0),
-                    "sway_freq": random.uniform(0.6, 1.5),
+                    "sway_amp": sway_amp,
+                    "sway_freq": sway_freq,
                     "phase": random.uniform(0.0, math.tau),
+                    "angle": float(getattr(ctrl, "rotate", 0.0) or 0.0),
+                    "spin": spin,
+                    "base_alpha": base_alpha,
+                    "twinkle": twinkle,
                 }
             )
-            snow_stack.controls.append(ctrl)
+            fx_stack.controls.append(ctrl)
 
-        snow_stack.visible = True
+        fx_stack.visible = True
 
     # -------------------------------------------------------------------------
     # АВТОКОМПЛИТ (С ОПРЕДЕЛЕНИЕМ РЕДАКТИРУЕМОЙ СТРОКИ)
@@ -326,8 +560,9 @@ def main(page: ft.Page) -> None:
             for k, desc in UI_SUGGESTIONS.items()
             if query in k.lower() or query in desc.lower()
         ]
-        # Приоритет тем, что начинаются с введённого префикса
-        matches.sort(key=lambda item: (0 if item[0].lower().startswith(query) else 1, len(item[0])))
+        matches.sort(
+            key=lambda item: (0 if item[0].lower().startswith(query) else 1, len(item[0]))
+        )
 
         if not matches:
             suggestions_card.visible = False
@@ -411,7 +646,7 @@ def main(page: ft.Page) -> None:
         bg_color: str,
         trailing: ft.Control | None = None,
     ) -> ft.Container:
-        head_row = [
+        head_row: list[ft.Control] = [
             ft.Icon(icon, size=18, color=border_color),
             ft.Text(header, size=13, weight=ft.FontWeight.W_600, color=border_color, expand=True),
         ]
@@ -426,8 +661,8 @@ def main(page: ft.Page) -> None:
         )
 
     def render_error(message: str) -> None:
-        base, _, is_ny, _ = get_palette()
-        err_bg = _hex_with_alpha("#FF5662", 0.14 if is_ny or base.mode == ft.ThemeMode.DARK else 0.08)
+        base, _, _, _ = get_palette()
+        alpha = 0.14 if base.mode == ft.ThemeMode.DARK else 0.08
         result_column.controls.clear()
         result_column.controls.append(
             make_result_card(
@@ -435,7 +670,7 @@ def main(page: ft.Page) -> None:
                 icon=ft.Icons.ERROR_OUTLINE,
                 body=ft.Text(message, selectable=True, size=14, color=base.text),
                 border_color="#FF5662",
-                bg_color=err_bg,
+                bg_color=hex_with_alpha("#FF5662", alpha),
             )
         )
         page.update()
@@ -492,14 +727,13 @@ def main(page: ft.Page) -> None:
             render_error(err_msg)
             return
 
-        base, accent, is_ny, _ = get_palette()
-        card_alpha = 0.86 if is_ny else 1.0
-        card_bg = _hex_with_alpha(base.card_bg, card_alpha)
+        base, accent, _, _ = get_palette()
+        fx_on = bool(prefs.get("particles_enabled", True))
+        card_bg = hex_with_alpha(base.card_bg, 0.85 if fx_on else 1.0)
         ans_line = f"{res['target']} = {res['final_answer_str']}"
 
         result_column.controls.clear()
 
-        # 1. Итоговый ответ
         meta_parts = [f"Режим: {'ЕГЭ' if res.get('mode') == 'ege' else 'Точный'}"]
         if res.get("process"):
             meta_parts.append(f"Процесс: {res['process']}")
@@ -515,7 +749,7 @@ def main(page: ft.Page) -> None:
                     spacing=4,
                 ),
                 border_color=accent,
-                bg_color=_hex_with_alpha(accent, 0.14 if is_ny or base.mode == ft.ThemeMode.DARK else 0.09),
+                bg_color=hex_with_alpha(accent, 0.14 if base.mode == ft.ThemeMode.DARK else 0.09),
                 trailing=ft.IconButton(
                     icon=ft.Icons.CONTENT_COPY,
                     icon_size=18,
@@ -525,7 +759,6 @@ def main(page: ft.Page) -> None:
             )
         )
 
-        # 2. Перевод в СИ
         if res.get("si_conversions"):
             si_text = "\n".join(f"• {line}" for line in res["si_conversions"])
             result_column.controls.append(
@@ -533,24 +766,22 @@ def main(page: ft.Page) -> None:
                     header="Перевод в СИ",
                     icon=ft.Icons.SWAP_HORIZ,
                     body=ft.Text(si_text, selectable=True, size=14, color=base.text),
-                    border_color=_hex_with_alpha(base.border, 0.9),
+                    border_color=hex_with_alpha(base.border, 0.9),
                     bg_color=card_bg,
                 )
             )
 
-        # 3. Ход решения
         steps_text = "\n".join(res.get("steps", []))
         result_column.controls.append(
             make_result_card(
                 header="Ход решения",
                 icon=ft.Icons.FORMAT_LIST_NUMBERED,
                 body=ft.Text(steps_text, selectable=True, size=14, color=base.text),
-                border_color=_hex_with_alpha(base.border, 0.9),
+                border_color=hex_with_alpha(base.border, 0.9),
                 bg_color=card_bg,
             )
         )
 
-        # 4. Предупреждения (второй корень, пропущенные строки)
         all_warnings = list(res.get("warnings") or [])
         if skipped_lines:
             all_warnings.append(
@@ -564,7 +795,7 @@ def main(page: ft.Page) -> None:
                     icon=ft.Icons.WARNING_AMBER_ROUNDED,
                     body=ft.Text(warn_text, selectable=True, size=13, color=base.text),
                     border_color="#FFB84E",
-                    bg_color=_hex_with_alpha("#FFB84E", 0.14),
+                    bg_color=hex_with_alpha("#FFB84E", 0.14),
                 )
             )
 
@@ -588,90 +819,270 @@ def main(page: ft.Page) -> None:
         page.update()
 
     # -------------------------------------------------------------------------
-    # ПАНЕЛЬ НАСТРОЕК ТЕМЫ И НОВОГОДНЕГО ОФОРМЛЕНИЯ
+    # ПАНЕЛЬ НАСТРОЕК: БАЗОВАЯ ТЕМА + HSV-ПЕРЕКРАСКА + SEASONS FLOW
     # -------------------------------------------------------------------------
     theme_buttons: dict[str, ft.OutlinedButton] = {}
 
     def select_theme(key: str) -> None:
         prefs["theme_key"] = key
-        apply_ui_theme(rebuild_fx=True)
+        if not prefs.get("accent_custom"):
+            h, s, v = hex_to_hsv(BASE_THEMES[key].accent)
+            prefs["accent_h"] = h
+            prefs["accent_s"] = s
+            prefs["accent_v"] = v
+            hue_slider.value = h
+            sat_slider.value = s
+            val_slider.value = v
+        apply_ui_theme(rebuild_fx=True, save=True)
 
     for t_key, icon_name in (
         ("day", ft.Icons.LIGHT_MODE),
         ("night", ft.Icons.DARK_MODE),
-        ("newyear", ft.Icons.AC_UNIT),
+        ("atmosphere", ft.Icons.AUTO_AWESOME),
     ):
         theme_buttons[t_key] = ft.OutlinedButton(
-            text=THEMES[t_key].label,
+            text=BASE_THEMES[t_key].label,
             icon=icon_name,
             on_click=lambda _ev, k=t_key: select_theme(k),
         )
 
-    accent_row = ft.Row(spacing=8, wrap=True)
+    # --- HSV-перекраска (Оттенок / Насыщенность / Яркость) ---
+    color_preview_dot = ft.Container(
+        width=26,
+        height=26,
+        border_radius=999,
+    )
+    color_hex_text = ft.Text("", size=13, weight=ft.FontWeight.W_600)
+    color_hsv_text = ft.Text("", size=11)
 
-    def build_accent_swatches() -> None:
-        base, current_accent, _, _ = get_palette()
-        accent_row.controls.clear()
+    hue_bar = ft.Container(
+        height=10,
+        border_radius=999,
+        gradient=ft.LinearGradient(
+            begin=ft.alignment.center_left,
+            end=ft.alignment.center_right,
+            colors=RAINBOW_GRADIENT_COLORS,
+        ),
+    )
+    sat_bar = ft.Container(height=10, border_radius=999)
+    val_bar = ft.Container(height=10, border_radius=999)
 
-        # Кнопка «По умолчанию для темы»
-        is_default = prefs.get("accent") is None
-        accent_row.controls.append(
-            ft.Container(
-                content=ft.Text("Авто", size=11, weight=ft.FontWeight.W_600, color=base.text),
-                padding=ft.padding.symmetric(horizontal=10, vertical=6),
-                border_radius=999,
-                bgcolor=base.accent_soft if is_default else "transparent",
-                border=ft.border.all(1.5 if is_default else 1.0, base.accent if is_default else base.border),
-                on_click=lambda _ev: set_accent(None),
-            )
+    hue_val_label = ft.Text("", size=11)
+    sat_val_label = ft.Text("", size=11)
+    val_val_label = ft.Text("", size=11)
+
+    def _on_hsv_drag(channel: str, value: float) -> None:
+        prefs["accent_custom"] = True
+        prefs[channel] = float(value)
+        apply_ui_theme(rebuild_fx=False, save=False)
+
+    def _on_hsv_end(_e: ft.ControlEvent) -> None:
+        need_fx = (
+            prefs.get("particle_tint") == "accent"
+            or prefs.get("garland_palette") == "accent"
         )
+        apply_ui_theme(rebuild_fx=need_fx, save=True)
 
-        for label, hex_c in ACCENT_PRESETS:
-            selected = prefs.get("accent") == hex_c
-            accent_row.controls.append(
-                ft.Container(
-                    width=28,
-                    height=28,
-                    border_radius=999,
-                    bgcolor=hex_c,
-                    tooltip=label,
-                    border=ft.border.all(2.5, "#FFFFFF" if selected else "transparent"),
-                    shadow=(
-                        ft.BoxShadow(blur_radius=8, color=_hex_with_alpha(hex_c, 0.7))
-                        if selected
-                        else None
+    def _reset_accent(_e: ft.ControlEvent) -> None:
+        prefs["accent_custom"] = False
+        base = BASE_THEMES.get(prefs.get("theme_key", "atmosphere"), BASE_THEMES["atmosphere"])
+        h, s, v = hex_to_hsv(base.accent)
+        prefs["accent_h"] = h
+        prefs["accent_s"] = s
+        prefs["accent_v"] = v
+        hue_slider.value = h
+        sat_slider.value = s
+        val_slider.value = v
+        apply_ui_theme(rebuild_fx=True, save=True)
+
+    init_h = float(prefs.get("accent_h", 202.0))
+    init_s = float(prefs.get("accent_s", 57.0))
+    init_v = float(prefs.get("accent_v", 100.0))
+
+    hue_slider = ft.Slider(
+        min=0,
+        max=360,
+        divisions=360,
+        value=init_h,
+        on_change=lambda e: _on_hsv_drag("accent_h", e.control.value),
+        on_change_end=_on_hsv_end,
+    )
+    sat_slider = ft.Slider(
+        min=0,
+        max=100,
+        divisions=100,
+        value=init_s,
+        on_change=lambda e: _on_hsv_drag("accent_s", e.control.value),
+        on_change_end=_on_hsv_end,
+    )
+    val_slider = ft.Slider(
+        min=10,
+        max=100,
+        divisions=90,
+        value=init_v,
+        on_change=lambda e: _on_hsv_drag("accent_v", e.control.value),
+        on_change_end=_on_hsv_end,
+    )
+
+    reset_accent_btn = ft.TextButton(
+        text="Авто",
+        icon=ft.Icons.REFRESH,
+        on_click=_reset_accent,
+    )
+
+    hsv_picker_block = ft.Column(
+        [
+            ft.Row(
+                [
+                    color_preview_dot,
+                    ft.Column([color_hex_text, color_hsv_text], spacing=1, expand=True),
+                    reset_accent_btn,
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=10,
+            ),
+            ft.Column(
+                [
+                    ft.Row(
+                        [ft.Text("Оттенок (цвет)", size=12, expand=True), hue_val_label],
                     ),
-                    on_click=lambda _ev, c=hex_c: set_accent(c),
-                )
-            )
+                    hue_bar,
+                    hue_slider,
+                ],
+                spacing=2,
+            ),
+            ft.Column(
+                [
+                    ft.Row(
+                        [ft.Text("Насыщенность", size=12, expand=True), sat_val_label],
+                    ),
+                    sat_bar,
+                    sat_slider,
+                ],
+                spacing=2,
+            ),
+            ft.Column(
+                [
+                    ft.Row(
+                        [ft.Text("Яркость", size=12, expand=True), val_val_label],
+                    ),
+                    val_bar,
+                    val_slider,
+                ],
+                spacing=2,
+            ),
+        ],
+        spacing=6,
+    )
 
-    def set_accent(hex_color: str | None) -> None:
-        prefs["accent"] = hex_color
-        apply_ui_theme(rebuild_fx=False)
-
+    # --- Контролы Seasons Flow ---
     def update_pref(key: str, value: Any, *, rebuild_fx: bool = True) -> None:
         prefs[key] = value
-        apply_ui_theme(rebuild_fx=rebuild_fx)
+        apply_ui_theme(rebuild_fx=rebuild_fx, save=True)
 
-    ny_snow_switch = ft.Switch(
-        label="Падающий снег",
-        value=bool(prefs.get("snow_enabled", True)),
-        on_change=lambda e: update_pref("snow_enabled", bool(e.control.value)),
+    fx_particles_switch = ft.Switch(
+        label="Падающие частицы",
+        value=bool(prefs.get("particles_enabled", True)),
+        on_change=lambda e: update_pref("particles_enabled", bool(e.control.value)),
     )
-    ny_garland_switch = ft.Switch(
-        label="Гирлянда в шапке",
-        value=bool(prefs.get("garland_enabled", True)),
-        on_change=lambda e: update_pref("garland_enabled", bool(e.control.value)),
-    )
-    ny_style_dd = ft.Dropdown(
-        label="Стиль оформления",
-        value=prefs.get("festive_style", "garland"),
+
+    fx_season_dd = ft.Dropdown(
+        label="Тема частиц (Seasons Flow)",
+        value=prefs.get("season", "winter"),
         border_radius=10,
         text_size=13,
-        options=[ft.dropdown.Option(k, v) for k, v in FESTIVE_STYLE_LABELS.items()],
-        on_change=lambda e: update_pref("festive_style", e.control.value),
+        options=[ft.dropdown.Option(k, v) for k, v in SEASON_LABELS.items()],
+        on_change=lambda e: update_pref("season", e.control.value),
     )
-    ny_palette_dd = ft.Dropdown(
+
+    fx_winter_style_dd = ft.Dropdown(
+        label="Стиль снега (Зима)",
+        value=prefs.get("winter_style", "mixed"),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in WINTER_STYLE_LABELS.items()],
+        on_change=lambda e: update_pref("winter_style", e.control.value),
+    )
+
+    fx_density_dd = ft.Dropdown(
+        label="Количество",
+        value=str(int(prefs.get("particle_density", 28))),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in DENSITY_OPTIONS],
+        on_change=lambda e: update_pref("particle_density", int(e.control.value)),
+    )
+
+    fx_speed_dd = ft.Dropdown(
+        label="Скорость",
+        value=str(float(prefs.get("particle_speed", 1.0))),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in SPEED_OPTIONS],
+        on_change=lambda e: update_pref("particle_speed", float(e.control.value), rebuild_fx=False),
+    )
+
+    fx_wind_dd = ft.Dropdown(
+        label="Ветер",
+        value=str(float(prefs.get("particle_wind", 16.0))),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in WIND_OPTIONS],
+        on_change=lambda e: update_pref("particle_wind", float(e.control.value), rebuild_fx=False),
+    )
+
+    fx_size_dd = ft.Dropdown(
+        label="Размер",
+        value=str(float(prefs.get("particle_size", 1.0))),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in SIZE_OPTIONS],
+        on_change=lambda e: update_pref("particle_size", float(e.control.value)),
+    )
+
+    fx_opacity_dd = ft.Dropdown(
+        label="Прозрачность",
+        value=str(float(prefs.get("particle_opacity", 1.0))),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in OPACITY_OPTIONS],
+        on_change=lambda e: update_pref("particle_opacity", float(e.control.value), rebuild_fx=False),
+    )
+
+    fx_tint_dd = ft.Dropdown(
+        label="Оттенок частиц",
+        value=prefs.get("particle_tint", "auto"),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in PARTICLE_TINT_LABELS.items()],
+        on_change=lambda e: update_pref("particle_tint", e.control.value),
+    )
+
+    fx_fps_dd = ft.Dropdown(
+        label="Частота обновления",
+        value=str(int(prefs.get("fps_cap", 20))),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in FPS_OPTIONS],
+        on_change=lambda e: update_pref("fps_cap", int(e.control.value), rebuild_fx=False),
+    )
+
+    fx_decor_switch = ft.Switch(
+        label="Сезонный декор панелей",
+        value=bool(prefs.get("decor_enabled", True)),
+        on_change=lambda e: update_pref("decor_enabled", bool(e.control.value)),
+    )
+
+    fx_decor_style_dd = ft.Dropdown(
+        label="Стиль декора",
+        value=prefs.get("decor_style", "cap_garland"),
+        border_radius=10,
+        text_size=13,
+        options=[ft.dropdown.Option(k, v) for k, v in DECOR_STYLE_LABELS.items()],
+        on_change=lambda e: update_pref("decor_style", e.control.value),
+    )
+
+    fx_palette_dd = ft.Dropdown(
         label="Цвета гирлянды",
         value=prefs.get("garland_palette", "assorted"),
         border_radius=10,
@@ -679,70 +1090,43 @@ def main(page: ft.Page) -> None:
         options=[ft.dropdown.Option(k, v) for k, v in GARLAND_PALETTE_LABELS.items()],
         on_change=lambda e: update_pref("garland_palette", e.control.value),
     )
-    ny_snow_color_dd = ft.Dropdown(
-        label="Цвет снега",
-        value=prefs.get("snow_color", "auto"),
-        border_radius=10,
-        text_size=13,
-        options=[ft.dropdown.Option(k, v) for k, v in SNOW_COLOR_LABELS.items()],
-        on_change=lambda e: update_pref("snow_color", e.control.value),
-    )
-    ny_density_dd = ft.Dropdown(
-        label="Плотность снега",
-        value=str(int(prefs.get("snow_density", 36))),
-        border_radius=10,
-        text_size=13,
-        options=[
-            ft.dropdown.Option("18", "Лёгкий"),
-            ft.dropdown.Option("36", "Средний"),
-            ft.dropdown.Option("58", "Сильный"),
-        ],
-        on_change=lambda e: update_pref("snow_density", int(e.control.value)),
-    )
-    ny_speed_dd = ft.Dropdown(
-        label="Скорость",
-        value=str(float(prefs.get("snow_speed", 1.0))),
-        border_radius=10,
-        text_size=13,
-        options=[
-            ft.dropdown.Option("0.6", "Медленно"),
-            ft.dropdown.Option("1.0", "Обычно"),
-            ft.dropdown.Option("1.55", "Быстро"),
-        ],
-        on_change=lambda e: update_pref("snow_speed", float(e.control.value), rebuild_fx=False),
-    )
-    ny_wind_dd = ft.Dropdown(
-        label="Ветер",
-        value=str(float(prefs.get("snow_wind", 18.0))),
-        border_radius=10,
-        text_size=13,
-        options=[
-            ft.dropdown.Option("0.0", "Штиль"),
-            ft.dropdown.Option("18.0", "Лёгкий бриз"),
-            ft.dropdown.Option("48.0", "Метель"),
-        ],
-        on_change=lambda e: update_pref("snow_wind", float(e.control.value), rebuild_fx=False),
-    )
 
-    ny_controls_block = ft.Column(
+    particles_sub_block = ft.Column(
         [
-            ft.Divider(height=10),
-            ft.Text("Новогодние эффекты", size=13, weight=ft.FontWeight.W_600),
-            ft.Row([ny_snow_switch, ny_garland_switch], wrap=True),
-            ny_style_dd,
-            ny_palette_dd,
-            ny_snow_color_dd,
+            fx_season_dd,
+            fx_winter_style_dd,
             ft.Row(
                 [
-                    ft.Container(ny_density_dd, expand=True),
-                    ft.Container(ny_speed_dd, expand=True),
-                    ft.Container(ny_wind_dd, expand=True),
+                    ft.Container(fx_density_dd, expand=True),
+                    ft.Container(fx_speed_dd, expand=True),
                 ],
                 spacing=8,
             ),
+            ft.Row(
+                [
+                    ft.Container(fx_wind_dd, expand=True),
+                    ft.Container(fx_size_dd, expand=True),
+                ],
+                spacing=8,
+            ),
+            ft.Row(
+                [
+                    ft.Container(fx_opacity_dd, expand=True),
+                    ft.Container(fx_fps_dd, expand=True),
+                ],
+                spacing=8,
+            ),
+            fx_tint_dd,
         ],
         spacing=8,
-        visible=False,
+    )
+
+    decor_sub_block = ft.Column(
+        [
+            fx_decor_style_dd,
+            fx_palette_dd,
+        ],
+        spacing=8,
     )
 
     settings_panel = ft.Container(
@@ -751,13 +1135,20 @@ def main(page: ft.Page) -> None:
         border_radius=16,
         content=ft.Column(
             [
-                ft.Text("Оформление и цвета", size=14, weight=ft.FontWeight.BOLD),
+                ft.Text("Оформление и перекраска", size=14, weight=ft.FontWeight.BOLD),
                 ft.Row(list(theme_buttons.values()), wrap=True, spacing=6),
-                ft.Text("Акцентный цвет", size=12),
-                accent_row,
-                ny_controls_block,
+                ft.Divider(height=8),
+                ft.Text("Цвет акцента (HSV)", size=13, weight=ft.FontWeight.W_600),
+                hsv_picker_block,
+                ft.Divider(height=8),
+                ft.Text("Атмосфера • Seasons Flow", size=13, weight=ft.FontWeight.W_600),
+                fx_particles_switch,
+                particles_sub_block,
+                ft.Divider(height=8),
+                fx_decor_switch,
+                decor_sub_block,
             ],
-            spacing=10,
+            spacing=8,
         ),
     )
 
@@ -768,7 +1159,7 @@ def main(page: ft.Page) -> None:
 
     settings_btn = ft.IconButton(
         icon=ft.Icons.PALETTE_OUTLINED,
-        tooltip="Темы и новогоднее оформление",
+        tooltip="Темы, цвет HSV и Seasons Flow",
         on_click=toggle_settings,
     )
 
@@ -776,10 +1167,10 @@ def main(page: ft.Page) -> None:
     # КАРТОЧКИ ОСНОВНОГО ЭКРАНА
     # -------------------------------------------------------------------------
     snow_cap_strip = ft.Container(
-        height=4,
+        height=5,
         border_radius=999,
         visible=False,
-        margin=ft.margin.only(bottom=6),
+        margin=ft.margin.only(bottom=4),
     )
 
     header_card = ft.Container(
@@ -801,6 +1192,14 @@ def main(page: ft.Page) -> None:
             ],
             spacing=4,
         ),
+    )
+
+    header_wrapper = ft.Column(
+        [
+            header_card,
+            icicles_bar,
+        ],
+        spacing=0,
     )
 
     examples_row = ft.Row(
@@ -857,79 +1256,143 @@ def main(page: ft.Page) -> None:
     )
 
     # -------------------------------------------------------------------------
-    # ПРИМЕНЕНИЕ ТЕМЫ К КОНТРОЛАМ
+    # ПРИМЕНЕНИЕ ТЕМЫ И HSV К КОНТРОЛАМ
     # -------------------------------------------------------------------------
-    def apply_ui_theme(*, rebuild_fx: bool = True) -> None:
+    def update_hsv_visuals(base, accent: str) -> None:
+        if prefs.get("accent_custom"):
+            h = float(prefs.get("accent_h", 202.0))
+            s = float(prefs.get("accent_s", 57.0))
+            v = float(prefs.get("accent_v", 100.0))
+        else:
+            h, s, v = hex_to_hsv(accent)
+
+        color_preview_dot.bgcolor = accent
+        color_preview_dot.border = ft.border.all(1.5, base.text)
+        color_preview_dot.shadow = ft.BoxShadow(
+            blur_radius=10,
+            color=hex_with_alpha(accent, 0.55),
+        )
+        mode_tag = "Кастом" if prefs.get("accent_custom") else "Авто"
+        color_hex_text.value = f"{accent} ({mode_tag})"
+        color_hex_text.color = base.text
+        color_hsv_text.value = f"H: {int(round(h))}° • S: {int(round(s))}% • V: {int(round(v))}%"
+        color_hsv_text.color = base.muted
+
+        hue_val_label.value = f"{int(round(h))}°"
+        hue_val_label.color = base.muted
+        sat_val_label.value = f"{int(round(s))}%"
+        sat_val_label.color = base.muted
+        val_val_label.value = f"{int(round(v))}%"
+        val_val_label.color = base.muted
+
+        sat_bar.gradient = ft.LinearGradient(
+            begin=ft.alignment.center_left,
+            end=ft.alignment.center_right,
+            colors=[hsv_to_hex(h, 0.0, v), hsv_to_hex(h, 100.0, v)],
+        )
+        val_bar.gradient = ft.LinearGradient(
+            begin=ft.alignment.center_left,
+            end=ft.alignment.center_right,
+            colors=[hsv_to_hex(h, s, 10.0), hsv_to_hex(h, s, 100.0)],
+        )
+
+        pure_hue = hsv_to_hex(h, 100.0, 100.0)
+        hue_slider.active_color = pure_hue
+        hue_slider.thumb_color = pure_hue
+        sat_slider.active_color = accent
+        sat_slider.thumb_color = accent
+        val_slider.active_color = accent
+        val_slider.thumb_color = accent
+
+    def apply_ui_theme(*, rebuild_fx: bool = True, save: bool = True) -> None:
         theme, base = build_flet_theme(prefs)
-        _, accent, is_ny, style = get_palette()
+        _, accent, accent_soft, on_accent = get_palette()
 
         page.theme_mode = base.mode
         page.theme = theme
         page.bgcolor = base.bg
-        save_theme_prefs(page, prefs)
+        if save:
+            save_theme_prefs(page, prefs)
 
-        # Полупрозрачность карточек в новогоднем режиме, чтобы был виден снег на фоне
-        card_bg = _hex_with_alpha(base.card_bg, 0.86 if is_ny else 1.0)
-        surface_bg = _hex_with_alpha(base.surface, 0.90 if is_ny else 1.0)
+        fx_on = bool(prefs.get("particles_enabled", True))
+        decor_on = bool(prefs.get("decor_enabled", True))
+        decor_style = prefs.get("decor_style", "cap_garland")
+        season = prefs.get("season", "winter")
 
-        # Стилизация рамок и градиентов под выбранный новогодний стиль
-        header_gradient = None
+        card_bg = hex_with_alpha(base.card_bg, 0.84 if fx_on else 1.0)
+        surface_bg = hex_with_alpha(base.surface, 0.90 if fx_on else 1.0)
+
         border_col = base.border
+        header_gradient = None
         card_shadow = None
 
-        if is_ny:
-            if style == "frost":
+        if decor_on:
+            if decor_style == "frost_icicles":
                 border_col = "#A8DCFF"
                 header_gradient = ft.LinearGradient(
                     begin=ft.alignment.top_center,
                     end=ft.alignment.bottom_center,
-                    colors=[_hex_with_alpha("#7FD0FF", 0.28), card_bg],
+                    colors=[hex_with_alpha("#7FD0FF", 0.28), card_bg],
                 )
-                card_shadow = ft.BoxShadow(blur_radius=14, color=_hex_with_alpha("#7FD0FF", 0.25))
-            elif style == "warm":
+                card_shadow = ft.BoxShadow(
+                    blur_radius=14,
+                    color=hex_with_alpha("#7FD0FF", 0.24),
+                )
+            elif decor_style == "warm_garland":
                 border_col = "#FFD058"
                 header_gradient = ft.LinearGradient(
                     begin=ft.alignment.top_center,
                     end=ft.alignment.bottom_center,
-                    colors=[_hex_with_alpha("#FFD058", 0.18), card_bg],
+                    colors=[hex_with_alpha("#FFD058", 0.18), card_bg],
                 )
-                card_shadow = ft.BoxShadow(blur_radius=14, color=_hex_with_alpha("#FFD058", 0.20))
-            elif style == "aurora":
-                border_col = "#62EEE0"
-                header_gradient = ft.LinearGradient(
-                    begin=ft.alignment.top_left,
-                    end=ft.alignment.bottom_right,
-                    colors=[
-                        _hex_with_alpha("#52E898", 0.22),
-                        _hex_with_alpha("#4CC9F0", 0.22),
-                        card_bg,
-                    ],
+                card_shadow = ft.BoxShadow(
+                    blur_radius=14,
+                    color=hex_with_alpha("#FFD058", 0.20),
                 )
-                card_shadow = ft.BoxShadow(blur_radius=16, color=_hex_with_alpha("#62EEE0", 0.25))
-            else:  # garland
-                border_col = _hex_with_alpha("#9FD8FF", 0.85)
+            elif decor_style == "frost_rim":
+                border_col = hex_with_alpha(accent, 0.85)
                 header_gradient = ft.LinearGradient(
                     begin=ft.alignment.top_center,
                     end=ft.alignment.bottom_center,
-                    colors=[_hex_with_alpha("#80D6FF", 0.22), card_bg],
+                    colors=[hex_with_alpha(accent, 0.18), card_bg],
                 )
-                card_shadow = ft.BoxShadow(blur_radius=12, color=_hex_with_alpha("#6ECCFF", 0.20))
+                card_shadow = ft.BoxShadow(
+                    blur_radius=12,
+                    color=hex_with_alpha(accent, 0.18),
+                )
+            else:  # cap_garland
+                border_col = hex_with_alpha("#9FD8FF", 0.85)
+                header_gradient = ft.LinearGradient(
+                    begin=ft.alignment.top_center,
+                    end=ft.alignment.bottom_center,
+                    colors=[hex_with_alpha("#80D6FF", 0.22), card_bg],
+                )
+                card_shadow = ft.BoxShadow(
+                    blur_radius=12,
+                    color=hex_with_alpha("#6ECCFF", 0.20),
+                )
 
-        # Снежная шапка (тонкая морозная кромка сверху карточки)
-        snow_cap_strip.visible = is_ny and style in ("garland", "frost")
+        # Снежная шапка сверху карточки
+        snow_cap_strip.visible = decor_on and decor_style in ("cap_garland", "frost_icicles")
         snow_cap_strip.gradient = ft.LinearGradient(
             begin=ft.alignment.center_left,
             end=ft.alignment.center_right,
             colors=[
-                _hex_with_alpha("#FFFFFF", 0.15),
-                _hex_with_alpha("#FFFFFF", 0.92),
-                _hex_with_alpha("#BCE2FF", 0.92),
-                _hex_with_alpha("#FFFFFF", 0.15),
+                hex_with_alpha("#FFFFFF", 0.18),
+                hex_with_alpha("#FFFFFF", 0.95),
+                hex_with_alpha("#BCE2FF", 0.95),
+                hex_with_alpha("#FFFFFF", 0.18),
             ],
         )
 
-        # Обновление карточек и текстов
-        title_icon.name = ft.Icons.AC_UNIT if is_ny else ft.Icons.FUNCTIONS
+        # Обновление видимости подблоков настроек
+        particles_sub_block.visible = fx_on
+        fx_winter_style_dd.visible = fx_on and season == "winter"
+        decor_sub_block.visible = decor_on
+        fx_palette_dd.visible = decor_on and decor_style in ("cap_garland", "warm_garland")
+
+        # Шапка и карточки
+        title_icon.name = ft.Icons.AC_UNIT if (fx_on and season == "winter") else ft.Icons.FUNCTIONS
         title_icon.color = accent
         title_text.color = base.text
         subtitle_text.color = base.muted
@@ -937,15 +1400,14 @@ def main(page: ft.Page) -> None:
 
         header_card.bgcolor = card_bg
         header_card.gradient = header_gradient
-        header_card.border = ft.border.all(1.3 if is_ny else 1.0, border_col)
+        header_card.border = ft.border.all(1.3 if decor_on else 1.0, border_col)
         header_card.shadow = card_shadow
 
         settings_panel.bgcolor = surface_bg
-        settings_panel.border = ft.border.all(1.2 if is_ny else 1.0, border_col)
-        ny_controls_block.visible = is_ny
+        settings_panel.border = ft.border.all(1.2 if decor_on else 1.0, border_col)
 
         input_card.bgcolor = card_bg
-        input_card.border = ft.border.all(1.2 if is_ny else 1.0, border_col)
+        input_card.border = ft.border.all(1.2 if decor_on else 1.0, border_col)
         input_card.shadow = card_shadow
 
         suggestions_card.bgcolor = surface_bg
@@ -960,41 +1422,43 @@ def main(page: ft.Page) -> None:
         process_dropdown.focused_border_color = accent
 
         solve_btn.bgcolor = accent
-        solve_btn.color = "#0B1520" if base.mode == ft.ThemeMode.DARK else "#FFFFFF"
+        solve_btn.color = on_accent
 
-        # Подсветка активной кнопки темы
         for k, btn in theme_buttons.items():
             active = k == base.key
             btn.style = ft.ButtonStyle(
-                bgcolor=base.accent_soft if active else None,
+                bgcolor=accent_soft if active else None,
                 side=ft.BorderSide(1.5 if active else 1.0, accent if active else base.border),
             )
 
-        build_accent_swatches()
+        update_hsv_visuals(base, accent)
 
         if rebuild_fx:
-            rebuild_garland()
-            rebuild_snow()
+            rebuild_garland_and_icicles()
+            rebuild_particles()
 
         page.update()
 
     # -------------------------------------------------------------------------
-    # ФОНОВАЯ АНИМАЦИЯ СНЕГА И ГИРЛЯНДЫ
+    # ФОНОВАЯ АНИМАЦИЯ SEASONS FLOW
     # -------------------------------------------------------------------------
     async def animate_fx() -> None:
         t = 0.0
-        dt = 0.05  # ~20 FPS: плавно и не грузит телефон
         while is_alive[0]:
+            fps = max(12, min(30, int(prefs.get("fps_cap", 20))))
+            dt = 1.0 / float(fps)
             await asyncio.sleep(dt)
-            _, _, is_ny, _ = get_palette()
-            if not is_ny:
+
+            fx_active = fx_stack.visible and bool(particles)
+            garland_active = garland_bar.visible and bool(garland_bulbs)
+            if not fx_active and not garland_active:
                 await asyncio.sleep(0.25)
                 continue
 
             t += dt
 
-            # Плавное переливание гирлянды (две чередующиеся фазы)
-            if garland_bar.visible and garland_bulbs:
+            # Плавное мерцание гирлянды
+            if garland_active:
                 wave_even = 0.48 + 0.52 * (0.5 + 0.5 * math.sin(t * 2.6))
                 wave_odd = 0.48 + 0.52 * (0.5 + 0.5 * math.sin(t * 2.6 - 2.2))
                 for idx, bulb in enumerate(garland_bulbs):
@@ -1004,39 +1468,88 @@ def main(page: ft.Page) -> None:
                 except Exception:
                     break
 
-            # Движение снежинок
-            if snow_stack.visible and snow_particles:
-                width = float(page.width or 480)
-                height = float(page.height or 840)
-                speed_mul = float(prefs.get("snow_speed", 1.0))
-                wind_base = float(prefs.get("snow_wind", 18.0))
-                wind_gust = wind_base * (0.65 + 0.35 * math.sin(t * 0.45))
+            # Обновление физики частиц
+            if fx_active:
+                width, height = get_viewport()
+                season = prefs.get("season", "winter")
+                speed_mul = float(prefs.get("particle_speed", 1.0))
+                wind_base = float(prefs.get("particle_wind", 16.0))
+                op_mul = float(prefs.get("particle_opacity", 1.0))
 
-                for p in snow_particles:
-                    sway = math.sin(t * p["sway_freq"] + p["phase"]) * p["sway_amp"]
-                    layer_wind = wind_gust * (0.45 + 0.3 * p["layer"])
+                # Синусоидальные порывы ветра из Seasons Flow
+                wind_gust = (
+                    wind_base * (0.68 + 0.32 * math.sin(t * 0.45))
+                    if wind_base > 0.0
+                    else 0.0
+                )
+                rain_angle = -math.atan2(wind_gust, 260.0) if season == "rain" else 0.0
+
+                top_fade = height * 0.06
+                bot_start = height * 0.89
+                inv_bot = 1.0 / max(1.0, height - bot_start)
+
+                for p in particles:
+                    layer_k = 0.50 + 0.28 * p["layer"]
+                    sway = (
+                        math.sin(t * p["sway_freq"] + p["phase"]) * p["sway_amp"]
+                        if p["sway_amp"] > 0.0
+                        else 0.0
+                    )
                     p["y"] += p["speed_y"] * speed_mul * dt
-                    p["x"] += (layer_wind + sway * 0.4) * dt
+                    p["x"] += (wind_gust * layer_k + sway * 0.45) * dt
 
-                    if p["y"] > height + 16.0:
-                        p["y"] = -14.0
-                        p["x"] = random.uniform(0.0, width)
-                    elif p["x"] > width + 16.0:
-                        p["x"] = -12.0
-                    elif p["x"] < -16.0:
-                        p["x"] = width + 12.0
+                    if p["y"] > height + 24.0:
+                        p["y"] = -18.0
+                        p["x"] = random.uniform(-16.0, width + 16.0)
+                    elif p["x"] > width + 24.0:
+                        p["x"] = -18.0
+                    elif p["x"] < -24.0:
+                        p["x"] = width + 18.0
 
-                    p["ctrl"].left = p["x"]
-                    p["ctrl"].top = p["y"]
+                    # Плавное появление сверху и исчезновение снизу
+                    fy = p["y"]
+                    edge_fade = 1.0
+                    if fy < top_fade:
+                        edge_fade = fy / top_fade if fy > 0.0 else 0.0
+                    elif fy > bot_start:
+                        edge_fade = max(0.0, 1.0 - (fy - bot_start) * inv_bot)
+
+                    twinkle_mul = (
+                        0.55 + 0.45 * math.sin(t * 3.0 + p["phase"])
+                        if p["twinkle"]
+                        else 1.0
+                    )
+                    alpha = max(0.0, min(1.0, p["base_alpha"] * edge_fade * op_mul * twinkle_mul))
+
+                    ctrl = p["ctrl"]
+                    ctrl.left = p["x"]
+                    ctrl.top = fy
+                    ctrl.opacity = alpha
+
+                    if season == "rain":
+                        ctrl.rotate = rain_angle
+                    elif p["spin"] != 0.0:
+                        p["angle"] = (p["angle"] + p["spin"] * dt) % math.tau
+                        ctrl.rotate = p["angle"]
 
                 try:
-                    snow_stack.update()
+                    fx_stack.update()
                 except Exception:
                     break
+
+    def on_resized(_e: ft.ControlEvent) -> None:
+        if fx_stack.visible and particles:
+            w, h = get_viewport()
+            for p in particles:
+                if p["x"] > w + 24.0:
+                    p["x"] = random.uniform(0.0, w)
+                if p["y"] > h + 24.0:
+                    p["y"] = random.uniform(0.0, h)
 
     def on_disconnect(_e: ft.ControlEvent) -> None:
         is_alive[0] = False
 
+    page.on_resized = on_resized
     page.on_disconnect = on_disconnect
 
     # -------------------------------------------------------------------------
@@ -1044,7 +1557,7 @@ def main(page: ft.Page) -> None:
     # -------------------------------------------------------------------------
     content_scroll = ft.Column(
         controls=[
-            header_card,
+            header_wrapper,
             settings_panel,
             input_card,
             result_column,
@@ -1056,7 +1569,7 @@ def main(page: ft.Page) -> None:
 
     root = ft.Stack(
         controls=[
-            snow_stack,
+            fx_stack,
             ft.SafeArea(
                 content=ft.Container(
                     content=content_scroll,
@@ -1070,7 +1583,7 @@ def main(page: ft.Page) -> None:
     )
 
     page.add(root)
-    apply_ui_theme(rebuild_fx=True)
+    apply_ui_theme(rebuild_fx=True, save=False)
     page.run_task(animate_fx)
 
 

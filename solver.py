@@ -38,21 +38,214 @@ _SPEED_VARS = {
 
 _PROCESS_KEYS = {"process", "процесс", "изопроцесс"}
 
+_SUPERSCRIPT_MAP = str.maketrans("0123456789-+", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺")
+
+_SI_PREFIX_MAP: dict[int, str] = {
+    -15: "ф",
+    -12: "п",
+    -9: "н",
+    -6: "мк",
+    -3: "м",
+    3: "к",
+    6: "М",
+    9: "Г",
+    12: "Т",
+    15: "П",
+}
+
+_KG_UNIT_MAP: dict[int, str] = {
+    -15: "пг",
+    -12: "нг",
+    -9: "мкг",
+    -6: "мг",
+    -3: "г",
+    3: "т",
+}
+
+_FULL_PREFIX_UNITS: frozenset[str] = frozenset(
+    {
+        "Па",
+        "Дж",
+        "Вт",
+        "Н",
+        "В",
+        "А",
+        "Ом",
+        "Кл",
+        "Ф",
+        "Гн",
+        "Тл",
+        "Вб",
+        "Гц",
+        "моль",
+        "эВ",
+        "В/м",
+    }
+)
+
 
 def get_display_name(var: Variable) -> str:
     return VARIABLE_DISPLAY_NAMES.get(var, var.value)
 
 
-def _format_val(val: Any) -> str:
-    if isinstance(val, str):
-        return val
+def _to_superscript(exp: int) -> str:
+    return str(exp).translate(_SUPERSCRIPT_MAP)
+
+
+def _format_plain_number(val: float, sig_digits: int = 4) -> str:
+    """Форматирует число без научной записи с заданным числом значащих цифр."""
+    if not math.isfinite(val):
+        return str(val)
     if val == 0.0:
         return "0"
-    if abs(val) >= 1e5 or (0 < abs(val) < 1e-3):
-        return f"{val:.4e}"
-    if abs(val - round(val)) < 1e-7:
-        return str(int(round(val)))
-    return f"{val:.4f}".rstrip("0").rstrip(".")
+    if abs(val - round(val)) < 1e-9 and abs(val) < 1e12:
+        res = str(int(round(val)))
+        return "0" if res == "-0" else res
+
+    exp = int(math.floor(math.log10(abs(val))))
+    decimals = max(0, sig_digits - 1 - exp)
+    formatted = f"{val:.{decimals}f}"
+    if "." in formatted:
+        formatted = formatted.rstrip("0").rstrip(".")
+    return "0" if formatted in ("-0", "") else formatted
+
+
+def _format_sci_unicode(val: float, sig_digits: int = 4) -> str:
+    """Форматирует число в виде 1.24 × 10⁵ (или 10⁻⁷ при мантиссе 1)."""
+    if not math.isfinite(val):
+        return str(val)
+    if val == 0.0:
+        return "0"
+
+    exp = int(math.floor(math.log10(abs(val))))
+    mant = val / (10.0 ** exp)
+    mant_str = f"{mant:.{max(0, sig_digits - 1)}f}"
+    if "." in mant_str:
+        mant_str = mant_str.rstrip("0").rstrip(".")
+
+    if abs(float(mant_str)) >= 10.0:
+        mant /= 10.0
+        exp += 1
+        mant_str = f"{mant:.{max(0, sig_digits - 1)}f}"
+        if "." in mant_str:
+            mant_str = mant_str.rstrip("0").rstrip(".")
+
+    if exp == 0:
+        return "0" if mant_str == "-0" else mant_str
+    if mant_str == "1":
+        return f"10{_to_superscript(exp)}"
+    if mant_str == "-1":
+        return f"-10{_to_superscript(exp)}"
+    return f"{mant_str} × 10{_to_superscript(exp)}"
+
+
+def _format_val(val: Any) -> str:
+    """Форматирует безразмерное значение без 'e+05' (для ошибок ОДЗ и КПД)."""
+    if isinstance(val, str):
+        return val
+    fval = float(val)
+    if not math.isfinite(fval):
+        return str(fval)
+    if fval == 0.0:
+        return "0"
+    if abs(fval) >= 1e5 or (0.0 < abs(fval) < 1e-3):
+        return _format_sci_unicode(fval, sig_digits=4)
+    return _format_plain_number(fval, sig_digits=4)
+
+
+def format_base_si(val: Any, unit: str = "", *, sig_digits: int = 4) -> str:
+    """Форматирует величину строго в базовых единицах СИ (для лога перевода в СИ)."""
+    unit_clean = (unit or "").strip()
+    suffix = f" {unit_clean}" if unit_clean else ""
+
+    if isinstance(val, str):
+        return f"{val}{suffix}".strip()
+
+    fval = float(val)
+    if not math.isfinite(fval):
+        return f"{fval}{suffix}".strip()
+    if fval == 0.0:
+        return f"0{suffix}".strip()
+
+    if abs(fval) >= 1e5 or (0.0 < abs(fval) < 1e-3):
+        return f"{_format_sci_unicode(fval, sig_digits=sig_digits)}{suffix}"
+    return f"{_format_plain_number(fval, sig_digits=sig_digits)}{suffix}"
+
+
+def _pick_prefixed_unit(unit_clean: str, prefix_exp: int) -> str | None:
+    """Возвращает строку единицы с приставкой СИ, если приставка уместна."""
+    if unit_clean == "кг":
+        return _KG_UNIT_MAP.get(prefix_exp)
+
+    prefix = _SI_PREFIX_MAP.get(prefix_exp)
+    if not prefix:
+        return None
+
+    if unit_clean in _FULL_PREFIX_UNITS:
+        return f"{prefix}{unit_clean}"
+    if unit_clean == "м" and -15 <= prefix_exp <= 3:
+        return f"{prefix}м"
+    if unit_clean == "с" and -15 <= prefix_exp <= -3:
+        return f"{prefix}с"
+    if unit_clean == "м/с" and prefix_exp == 3:
+        return "км/с"
+
+    return None
+
+
+def format_si_output(val: Any, unit: str = "", *, sig_digits: int = 4) -> str:
+    """
+    Форматирует физическую величину с приставкой СИ, обязательными единицами
+    измерения и базовой записью со степенью десятки в скобках.
+    """
+    unit_clean = (unit or "").strip()
+    suffix = f" {unit_clean}" if unit_clean else ""
+
+    if isinstance(val, str):
+        return f"{val}{suffix}".strip()
+
+    fval = float(val)
+    if not math.isfinite(fval):
+        return f"{fval}{suffix}".strip()
+    if fval == 0.0:
+        return f"0{suffix}".strip()
+
+    abs_v = abs(fval)
+    exp10 = int(math.floor(math.log10(abs_v)))
+
+    # Комфортный диапазон [0.01; 1000): приставка не нужна
+    if -2 <= exp10 <= 2:
+        return f"{_format_plain_number(fval, sig_digits=sig_digits)}{suffix}"
+
+    # Попытка подобрать кратную приставку СИ
+    if unit_clean and -15 <= exp10 <= 17:
+        prefix_exp = 3 * (exp10 // 3)
+        prefixed_unit = _pick_prefixed_unit(unit_clean, prefix_exp)
+
+        if prefixed_unit is not None:
+            scaled = fval / (10.0 ** prefix_exp)
+            scaled_str = _format_plain_number(scaled, sig_digits=sig_digits)
+
+            # Защита от округления 999.99 в 1000 с переходом на следующую приставку
+            if abs(float(scaled_str)) >= 1000.0:
+                next_exp = prefix_exp + 3
+                if next_exp == 0:
+                    sci_base = _format_sci_unicode(fval, sig_digits=sig_digits)
+                    return f"{_format_plain_number(fval, sig_digits=sig_digits)}{suffix} ({sci_base}{suffix})"
+                next_unit = _pick_prefixed_unit(unit_clean, next_exp)
+                if next_unit is not None:
+                    prefix_exp = next_exp
+                    prefixed_unit = next_unit
+                    scaled = fval / (10.0 ** prefix_exp)
+                    scaled_str = _format_plain_number(scaled, sig_digits=sig_digits)
+
+            sci_base = _format_sci_unicode(fval, sig_digits=sig_digits)
+            return f"{scaled_str} {prefixed_unit} ({sci_base}{suffix})"
+
+    # Если приставка не подходит (например, м⁻³, К, кг·м/с или порядок ~10²³)
+    if abs_v >= 1e4 or abs_v < 1e-2:
+        return f"{_format_sci_unicode(fval, sig_digits=sig_digits)}{suffix}"
+    return f"{_format_plain_number(fval, sig_digits=sig_digits)}{suffix}"
 
 
 def _build_default_constants(mode: ConstantMode) -> dict[Variable, float]:
@@ -105,21 +298,33 @@ def _validate_physical_value(
 
     if var == Variable.EFFICIENCY:
         if fval <= 0.0 or fval > 1.0 + 1e-9:
-            return fval, f"{prefix}: КПД ({label} = {_format_val(fval)}) должен быть в диапазоне (0; 1] (или до 100%)."
+            return (
+                fval,
+                f"{prefix}: КПД ({label} = {_format_val(fval)}) должен быть в диапазоне (0; 1] (или до 100%).",
+            )
         return min(fval, 1.0), None
 
     if var == Variable.ADIABATIC_INDEX and fval <= 1.0:
-        return fval, f"{prefix}: показатель адиабаты ({label} = {_format_val(fval)}) должен быть больше 1."
+        return (
+            fval,
+            f"{prefix}: показатель адиабаты ({label} = {_format_val(fval)}) должен быть больше 1.",
+        )
 
     if var in math_engine.STRICTLY_POSITIVE_VARS:
         if fval <= 0.0:
-            return fval, f"{prefix}: {label} = {_format_val(fval)} должна быть строго больше нуля."
+            return (
+                fval,
+                f"{prefix}: {label} = {_format_val(fval)} должна быть строго больше нуля.",
+            )
 
     elif var in math_engine.NON_NEGATIVE_VARS:
         if -1e-11 <= fval < 0.0:
             fval = 0.0
         elif fval < 0.0:
-            return fval, f"{prefix}: {label} = {_format_val(fval)} не может быть отрицательной."
+            return (
+                fval,
+                f"{prefix}: {label} = {_format_val(fval)} не может быть отрицательной.",
+            )
 
     if var in _SPEED_VARS and abs(fval) > c_light * (1.0 + 1e-9):
         return (
@@ -168,7 +373,9 @@ def _diagnose_missing(
             dedup_key = (formula.pretty, tuple(missing))
             if dedup_key not in seen_keys:
                 seen_keys.add(dedup_key)
-                candidates.append((len(missing), 1 if formula.is_bridge else 0, formula.pretty, missing))
+                candidates.append(
+                    (len(missing), 1 if formula.is_bridge else 0, formula.pretty, missing)
+                )
 
     candidates.sort(key=lambda item: (item[0], item[1]))
     if candidates:
@@ -391,7 +598,7 @@ def solve_and_calculate(
                 known_values[var_enum] = mol_val
                 user_vars.add(var_enum)
                 si_conversions.append(
-                    f"{get_display_name(var_enum)} ({gas_key}) = {_format_val(mol_val)} кг/моль"
+                    f"{get_display_name(var_enum)} ({gas_key}) = {format_base_si(mol_val, 'кг/моль')}"
                 )
                 continue
 
@@ -422,7 +629,7 @@ def solve_and_calculate(
                 val = val / 100.0
             elif parsed.converted:
                 unit_si = VARIABLE_UNITS.get(var_enum, "")
-                si_str = f"{_format_val(val)} {unit_si}".strip()
+                si_str = format_base_si(val, unit_si)
                 si_conversions.append(
                     f"{get_display_name(var_enum)} = {parsed.raw_str} → {si_str}"
                 )
@@ -458,11 +665,12 @@ def solve_and_calculate(
     if target_var in user_vars:
         val = known_values[target_var]
         unit = VARIABLE_UNITS.get(target_var, "")
-        ans_str = f"{_format_val(val)} {unit}".strip()
+        ans_str = format_si_output(val, unit)
         step_text = f"1. {get_display_name(target_var)} = {ans_str} (из условия)"
         return {
             "target": get_display_name(target_var),
             "result": val,
+            "unit": unit,
             "final_answer_str": ans_str,
             "si_conversions": si_conversions,
             "steps": [step_text],
@@ -580,7 +788,7 @@ def solve_and_calculate(
 
             state[out_var] = cleaned_val
             unit = VARIABLE_UNITS.get(out_var, "")
-            val_str = f"{_format_val(cleaned_val)} {unit}".strip()
+            val_str = format_si_output(cleaned_val, unit)
             var_name = get_display_name(out_var)
 
             if step_mode == "direct":
@@ -607,11 +815,12 @@ def solve_and_calculate(
 
         final_val = state[target_var]
         final_unit = VARIABLE_UNITS.get(target_var, "")
-        final_answer_str = f"{_format_val(final_val)} {final_unit}".strip()
+        final_answer_str = format_si_output(final_val, final_unit)
 
         return {
             "target": get_display_name(target_var),
             "result": final_val,
+            "unit": final_unit,
             "final_answer_str": final_answer_str,
             "si_conversions": si_conversions,
             "steps": steps_str,

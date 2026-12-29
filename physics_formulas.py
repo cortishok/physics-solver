@@ -38,7 +38,7 @@ def _deg_sin(deg: float) -> float:
 
 
 def _deg_cos(deg: float) -> float:
-    return math.cos(math.radians(deg))
+    return 0.0 if deg == 90 else math.cos(math.radians(deg))
 
 
 def _safe_div(a: float, b: float) -> float:
@@ -67,51 +67,79 @@ def _calc_photoeffect_ek(d: dict) -> float:
     return e_ph - a_vyh
 
 
-_QUANTUM_VARS = {
-    Variable.WORK_FUNCTION,
-    Variable.PHOTON_ENERGY,
-    Variable.FREQ_LIGHT,
-    Variable.WAVELENGTH,
-}
-
-_THERMO_GAS_VARS = {
-    Variable.PRESSURE,
-    Variable.PRESSURE_1,
-    Variable.PRESSURE_2,
-    Variable.VOLUME,
-    Variable.VOLUME_1,
-    Variable.VOLUME_2,
-    Variable.DELTA_V,
-    Variable.TEMP,
-    Variable.TEMP_1,
-    Variable.TEMP_2,
-    Variable.AMOUNT_SUBSTANCE,
-    Variable.MOLAR_MASS,
-    Variable.CONCENTRATION,
-    Variable.INTERNAL_ENERGY,
-    Variable.DELTA_U,
-    Variable.DEGREES_OF_FREEDOM,
-    Variable.C_V,
-    Variable.C_P,
-    Variable.ADIABATIC_INDEX,
-}
+def _non_photon_count(ctx):
+    return not ctx.user_vars & {Variable.PHOTON_ENERGY, Variable.FREQ_LIGHT,
+                               Variable.WAVELENGTH, Variable.MOMENTUM_PHOTONS}
 
 
-def _no_friction(ctx: FormulaContext) -> bool:
-    return (
-        Variable.FRICTION_COEFF not in ctx.user_vars
-        and Variable.FORCE_FRICTION not in ctx.user_vars
-    )
+def _uniform(ctx):
+    v = Variable
+    return (ctx.target_var in {v.DISPLACEMENT, v.TIME, v.VELOCITY}
+            and not ctx.user_vars & {v.VELOCITY_0, v.FORCE, v.FORCE_PULL,
+                v.A_FUNC, v.V_FUNC, v.X_FUNC, v.ANGLE, v.OMEGA, v.RADIUS}
+            and ctx.known_values.get(v.ACCELERATION, 0) == 0)
 
 
-def _is_not_gas_thermo(ctx: FormulaContext) -> bool:
-    return ctx.process is None and not (ctx.user_vars & _THERMO_GAS_VARS)
+def _constant_acceleration(ctx):
+    return not ctx.user_vars & {Variable.X_FUNC, Variable.V_FUNC, Variable.A_FUNC,
+                                Variable.F_FUNC, Variable.OMEGA, Variable.FREQUENCY_ROT}
+
+
+def _integrate_velocity_from_zero(d):
+    return math_engine.definite_integral(d[Variable.V_FUNC], 0, d[Variable.TIME])
 
 
 FORMULAS_LIST: list[Formula] = [
     # =========================================================================
     # 1. МАТАНАЛИЗ И АНАЛИТИЧЕСКИЕ ФУНКЦИИ
     # =========================================================================
+    Formula("calc_int_force", "calculus", "Работа переменной силы", Variable.WORK,
+            (Variable.FORCE_X, Variable.COORD_START, Variable.COORD_END),
+            lambda d: math_engine.definite_integral(d[Variable.FORCE_X], d[Variable.COORD_START],
+                                                   d[Variable.COORD_END], var="x"),
+            "A = ∫F(x)dx", forward_only=True),
+    Formula("calc_int_current", "calculus", "Заряд", Variable.CHARGE,
+            (Variable.CURRENT_FUNC, Variable.TIME_START, Variable.TIME_END),
+            lambda d: math_engine.definite_integral(d[Variable.CURRENT_FUNC], d[Variable.TIME_START],
+                                                   d[Variable.TIME_END]),
+            "q = ∫i(t)dt", forward_only=True),
+    Formula("calc_eval_force", "calculus", "Значение силы", Variable.FORCE,
+            (Variable.F_FUNC, Variable.TIME),
+            lambda d: math_engine.eval_ast(d[Variable.F_FUNC], {"t": d[Variable.TIME]}),
+            "F = F(t)", forward_only=True),
+    Formula("calc_int_v_from_zero", "calculus", "Перемещение от начала отсчёта",
+            Variable.DISPLACEMENT, (Variable.V_FUNC, Variable.TIME),
+            _integrate_velocity_from_zero, "S = ∫₀ᵗ v(τ)dτ", forward_only=True,
+            condition=lambda ctx: Variable.TIME_START not in ctx.user_vars),
+    Formula("kin_uniform", "kinematics", "Равномерное движение", Variable.DISPLACEMENT,
+            (Variable.VELOCITY, Variable.TIME),
+            lambda d: d[Variable.VELOCITY]*d[Variable.TIME], "S = v·t (v = const)",
+            condition=_uniform),
+    Formula("kin_s_final", "kinematics", "Перемещение через конечную скорость",
+            Variable.DISPLACEMENT, (Variable.VELOCITY, Variable.TIME, Variable.ACCELERATION),
+            lambda d: d[Variable.VELOCITY]*d[Variable.TIME] - .5*d[Variable.ACCELERATION]*d[Variable.TIME]**2,
+            "S = v·t − a·t²/2", condition=_constant_acceleration),
+    Formula("kin_a_final", "kinematics", "Ускорение через конечную скорость",
+            Variable.ACCELERATION, (Variable.VELOCITY, Variable.TIME, Variable.DISPLACEMENT),
+            lambda d: 2*(d[Variable.VELOCITY]*d[Variable.TIME] - d[Variable.DISPLACEMENT])/d[Variable.TIME]**2,
+            "a = 2(v·t − S)/t²", forward_only=True, condition=_constant_acceleration),
+    Formula("el_charge", "electrodynamics", "Заряд при постоянном токе", Variable.CHARGE,
+            (Variable.CURRENT, Variable.TIME), lambda d: d[Variable.CURRENT]*d[Variable.TIME],
+            "q = I·t", condition=lambda ctx: (Variable.CURRENT_FUNC not in ctx.user_vars
+                and Variable.MAGNETIC_B not in ctx.user_vars)),
+    Formula("el_power_resistor", "electrodynamics", "Мощность на сопротивлении", Variable.POWER_EL,
+            (Variable.CURRENT, Variable.RESISTANCE), lambda d: d[Variable.CURRENT]**2*d[Variable.RESISTANCE],
+            "P = I²·R"),
+    Formula("el_power_voltage", "electrodynamics", "Мощность на сопротивлении", Variable.POWER_EL,
+            (Variable.VOLTAGE, Variable.RESISTANCE), lambda d: d[Variable.VOLTAGE]**2/d[Variable.RESISTANCE],
+            "P = U²/R"),
+    Formula("el_heat_power", "electrodynamics", "Тепло резистора", Variable.Q_JOULE,
+            (Variable.POWER_EL, Variable.TIME), lambda d: d[Variable.POWER_EL]*d[Variable.TIME],
+            "Q_Дж = P·t"),
+    Formula("calc_eval_v_end", "calculus", "Скорость в конце интервала", Variable.VELOCITY,
+            (Variable.V_FUNC, Variable.TIME_END),
+            lambda d: math_engine.eval_ast(d[Variable.V_FUNC], {"t": d[Variable.TIME_END]}),
+            "v = v(t_end)", forward_only=True, condition=lambda ctx: Variable.TIME not in ctx.user_vars),
     Formula(
         id="calc_dx_dt",
         section="calculus",
@@ -167,6 +195,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="calc_int_a_with_v0",
+        condition=lambda ctx: Variable.A_FUNC in ctx.user_vars and Variable.V_FUNC not in ctx.user_vars,
         section="calculus",
         name="Интеграл ускорения с начальной скоростью v = v0 + ∫a(t)dt",
         result_variable=Variable.VELOCITY,
@@ -178,22 +207,7 @@ FORMULAS_LIST: list[Formula] = [
         pretty="v = v0 + ∫a(t)dt",
         forward_only=True,
     ),
-    Formula(
-        id="calc_int_a_zero_v0",
-        section="calculus",
-        name="Интеграл ускорения (при v0 = 0) v = ∫a(t)dt",
-        result_variable=Variable.VELOCITY,
-        requires=(Variable.A_FUNC, Variable.TIME_START, Variable.TIME_END),
-        calc=lambda d: math_engine.definite_integral(
-            d[Variable.A_FUNC], d[Variable.TIME_START], d[Variable.TIME_END]
-        ),
-        pretty="v = ∫a(t)dt",
-        forward_only=True,
-        condition=lambda ctx: (
-            Variable.VELOCITY_0 not in ctx.user_vars
-            or ctx.known_values.get(Variable.VELOCITY_0) == 0.0
-        ),
-    ),
+
     Formula(
         id="calc_int_v",
         section="calculus",
@@ -212,6 +226,7 @@ FORMULAS_LIST: list[Formula] = [
     # =========================================================================
     Formula(
         id="kin_incline_path",
+        condition=lambda ctx: Variable.FORCE not in ctx.user_vars,
         section="kinematics",
         name="Путь по наклонной плоскости через высоту",
         result_variable=Variable.DISPLACEMENT,
@@ -227,6 +242,7 @@ FORMULAS_LIST: list[Formula] = [
         result_variable=Variable.VELOCITY,
         requires=(Variable.VELOCITY_0, Variable.ACCELERATION, Variable.TIME),
         calc=lambda d: d[Variable.VELOCITY_0] + d[Variable.ACCELERATION] * d[Variable.TIME],
+        condition=_constant_acceleration,
         pretty="v = v0 + a·t",
     ),
     Formula(
@@ -237,21 +253,10 @@ FORMULAS_LIST: list[Formula] = [
         requires=(Variable.VELOCITY_0, Variable.TIME, Variable.ACCELERATION),
         calc=lambda d: d[Variable.VELOCITY_0] * d[Variable.TIME]
         + 0.5 * d[Variable.ACCELERATION] * (d[Variable.TIME] ** 2),
+        condition=_constant_acceleration,
         pretty="S = v0·t + a·t² / 2",
     ),
-    Formula(
-        id="kin_a_2s_t2",
-        section="kinematics",
-        name="Ускорение через путь и время (без начальной скорости)",
-        result_variable=Variable.ACCELERATION,
-        requires=(Variable.DISPLACEMENT, Variable.TIME),
-        calc=lambda d: _safe_div(2.0 * d[Variable.DISPLACEMENT], d[Variable.TIME] ** 2),
-        pretty="a = 2·S / t²",
-        condition=lambda ctx: (
-            Variable.VELOCITY_0 not in ctx.user_vars
-            or ctx.known_values.get(Variable.VELOCITY_0) == 0.0
-        ),
-    ),
+
     Formula(
         id="kin_s_avg_v",
         section="kinematics",
@@ -259,6 +264,7 @@ FORMULAS_LIST: list[Formula] = [
         result_variable=Variable.DISPLACEMENT,
         requires=(Variable.VELOCITY_0, Variable.VELOCITY, Variable.TIME),
         calc=lambda d: 0.5 * (d[Variable.VELOCITY_0] + d[Variable.VELOCITY]) * d[Variable.TIME],
+        condition=_constant_acceleration,
         pretty="S = (v0 + v)·t / 2",
     ),
     Formula(
@@ -271,6 +277,7 @@ FORMULAS_LIST: list[Formula] = [
             (d[Variable.VELOCITY] ** 2) - (d[Variable.VELOCITY_0] ** 2),
             2.0 * d[Variable.ACCELERATION],
         ),
+        condition=_constant_acceleration,
         pretty="S = (v² - v0²) / (2·a)",
     ),
     Formula(
@@ -320,6 +327,7 @@ FORMULAS_LIST: list[Formula] = [
         condition=lambda ctx: (
             Variable.VELOCITY_0 not in ctx.user_vars
             and Variable.DISPLACEMENT not in ctx.user_vars
+            and (Variable.RADIUS in ctx.user_vars or ctx.target_var == Variable.RADIUS)
         ),
     ),
     Formula(
@@ -333,23 +341,10 @@ FORMULAS_LIST: list[Formula] = [
         ),
         pretty="v_max = √(μ·g·R)",
     ),
-    Formula(
-        id="kin_turn_v",
-        section="kinematics",
-        name="Скорость в повороте по трению (алиас v)",
-        result_variable=Variable.VELOCITY,
-        requires=(Variable.FRICTION_COEFF, Variable.G_ACCEL, Variable.RADIUS),
-        calc=lambda d: _safe_sqrt(
-            d[Variable.FRICTION_COEFF] * d[Variable.G_ACCEL] * d[Variable.RADIUS]
-        ),
-        pretty="v = √(μ·g·R)",
-        condition=lambda ctx: (
-            Variable.CHARGE not in ctx.user_vars
-            and Variable.MAGNETIC_B not in ctx.user_vars
-        ),
-    ),
+
     Formula(
         id="kin_turn_angle",
+        forward_only=True,
         section="kinematics",
         name="Предельный угол наклона мотоциклиста в повороте",
         result_variable=Variable.ANGLE,
@@ -358,6 +353,7 @@ FORMULAS_LIST: list[Formula] = [
         pretty="α = arctg(μ)",
         condition=lambda ctx: (
             ctx.target_var == Variable.ANGLE
+            and Variable.NORMAL_FORCE not in ctx.user_vars
             and Variable.FORCE not in ctx.user_vars
             and Variable.FORCE_PULL not in ctx.user_vars
         ),
@@ -383,7 +379,7 @@ FORMULAS_LIST: list[Formula] = [
         requires=(Variable.MASS, Variable.G_ACCEL),
         calc=lambda d: d[Variable.MASS] * d[Variable.G_ACCEL],
         pretty="N = m·g",
-        condition=lambda ctx: Variable.ANGLE not in ctx.user_vars,
+        condition=lambda ctx: Variable.ANGLE not in ctx.user_vars and ctx.target_var != Variable.ANGLE,
     ),
     Formula(
         id="dyn_normal_incline",
@@ -394,7 +390,7 @@ FORMULAS_LIST: list[Formula] = [
         calc=lambda d: d[Variable.MASS] * d[Variable.G_ACCEL] * _deg_cos(d[Variable.ANGLE]),
         pretty="N = m·g·cos(α)",
         condition=lambda ctx: (
-            Variable.ANGLE in ctx.user_vars
+            (Variable.ANGLE in ctx.user_vars or ctx.target_var == Variable.ANGLE)
             and Variable.FORCE not in ctx.user_vars
         ),
     ),
@@ -424,6 +420,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="dyn_incline_pull",
+        condition=lambda ctx: Variable.ANGLE in ctx.user_vars,
         section="dynamics",
         name="Сила тяги вверх по наклонной плоскости с ускорением",
         result_variable=Variable.FORCE_PULL,
@@ -442,26 +439,7 @@ FORMULAS_LIST: list[Formula] = [
         ),
         pretty="F_тяги = m·(a + g·sin(α) + μ·g·cos(α))",
     ),
-    Formula(
-        id="dyn_incline_force",
-        section="dynamics",
-        name="Сила F вверх по наклонной плоскости с ускорением",
-        result_variable=Variable.FORCE,
-        requires=(
-            Variable.MASS,
-            Variable.ACCELERATION,
-            Variable.G_ACCEL,
-            Variable.ANGLE,
-            Variable.FRICTION_COEFF,
-        ),
-        calc=lambda d: d[Variable.MASS]
-        * (
-            d[Variable.ACCELERATION]
-            + d[Variable.G_ACCEL] * _deg_sin(d[Variable.ANGLE])
-            + d[Variable.FRICTION_COEFF] * d[Variable.G_ACCEL] * _deg_cos(d[Variable.ANGLE])
-        ),
-        pretty="F = m·(a + g·sin(α) + μ·g·cos(α))",
-    ),
+
     Formula(
         id="dyn_hooke_pull",
         section="dynamics",
@@ -483,6 +461,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="dyn_weight_elevator",
+        condition=lambda ctx: not ctx.user_vars & {Variable.RADIUS, Variable.OMEGA, Variable.ANGLE},
         section="dynamics",
         name="Вес тела при движении с вертикальным ускорением (a > 0 вверх, a < 0 вниз)",
         result_variable=Variable.WEIGHT,
@@ -492,6 +471,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="dyn_linked_blocks_tension",
+        forward_only=True,
         section="dynamics",
         name="Система 2×2 для связанных грузов: натяжение нити T",
         result_variable=Variable.TENSION,
@@ -512,23 +492,7 @@ FORMULAS_LIST: list[Formula] = [
         )[1],
         pretty="Система 2×2: {m1·a + T = F - μ·m1·g; m2·a - T = -μ·m2·g}",
     ),
-    Formula(
-        id="dyn_incline_up_down_angle",
-        section="dynamics",
-        name="Угол наклонной плоскости при равномерном подъёме и спуске (частный случай)",
-        result_variable=Variable.ANGLE,
-        requires=(Variable.FORCE_PULL, Variable.MASS, Variable.G_ACCEL),
-        calc=lambda d: math.degrees(
-            math.asin(_safe_div(d[Variable.FORCE_PULL], 2.0 * d[Variable.MASS] * d[Variable.G_ACCEL]))
-        ),
-        pretty="α = arcsin(F_тяги / (2·m·g))",
-        forward_only=True,
-        condition=lambda ctx: (
-            ctx.target_var == Variable.ANGLE
-            and Variable.FRICTION_COEFF not in ctx.user_vars
-            and Variable.ACCELERATION not in ctx.user_vars
-        ),
-    ),
+
     Formula(
         id="dyn_inelastic_collision",
         section="dynamics",
@@ -561,6 +525,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="dyn_pressure_force",
+        condition=lambda ctx: ctx.process is None,
         section="dynamics",
         name="Давление через силу и площадь",
         result_variable=Variable.PRESSURE,
@@ -570,6 +535,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="dyn_archimedes",
+        condition=lambda ctx: Variable.DENSITY in ctx.user_vars or Variable.ARCHIMEDES_FORCE in ctx.user_vars,
         section="dynamics",
         name="Сила Архимеда",
         result_variable=Variable.ARCHIMEDES_FORCE,
@@ -598,7 +564,9 @@ FORMULAS_LIST: list[Formula] = [
         requires=(Variable.MASS, Variable.VELOCITY_0),
         calc=lambda d: 0.5 * d[Variable.MASS] * (d[Variable.VELOCITY_0] ** 2),
         pretty="E_k = m·v0² / 2",
-        condition=lambda ctx: ctx.known_values.get(Variable.VELOCITY_0) != 0.0,
+        condition=lambda ctx: (ctx.target_var == Variable.KINETIC_ENERGY
+            and ctx.user_vars <= {Variable.MASS, Variable.VELOCITY_0, Variable.G_ACCEL}),
+        forward_only=True,
     ),
     Formula(
         id="en_potential",
@@ -618,58 +586,30 @@ FORMULAS_LIST: list[Formula] = [
         calc=lambda d: d[Variable.KINETIC_ENERGY] + d[Variable.POTENTIAL_ENERGY],
         pretty="E_mech = E_k + E_p",
     ),
+    Formula("en_net_work", "energy", "Работа равнодействующей", Variable.WORK,
+            (Variable.MASS, Variable.VELOCITY_0, Variable.VELOCITY),
+            lambda d: .5*d[Variable.MASS]*(d[Variable.VELOCITY]-d[Variable.VELOCITY_0])
+                       *(d[Variable.VELOCITY]+d[Variable.VELOCITY_0]),
+            "A = m·(v² − v0²)/2", forward_only=True,
+            condition=lambda ctx: ctx.process is None and Variable.FORCE_X not in ctx.user_vars),
+    Formula("el_work", "electrodynamics", "Работа постоянного тока", Variable.WORK,
+            (Variable.POWER_EL, Variable.TIME),
+            lambda d: d[Variable.POWER_EL]*d[Variable.TIME], "A = P_el·t",
+            condition=lambda ctx: (ctx.process is None and bool(ctx.user_vars & {
+                Variable.CURRENT,Variable.VOLTAGE,Variable.RESISTANCE,Variable.POWER_EL})
+                and not ctx.user_vars & {Variable.EFFICIENCY,Variable.FORCE,Variable.VELOCITY,
+                                         Variable.POWER_MECH,Variable.FORCE_X})),
     Formula(
         id="en_work_fs",
+        condition=lambda ctx: ctx.process is None and not ctx.user_vars & {
+            Variable.FORCE_X, Variable.F_FUNC, Variable.X_FUNC, Variable.V_FUNC, Variable.A_FUNC,
+            Variable.SPRING_X, Variable.RADIUS, Variable.OMEGA},
         section="energy",
         name="Механическая работа через силу и путь",
         result_variable=Variable.WORK,
         requires=(Variable.FORCE, Variable.DISPLACEMENT),
         calc=lambda d: d[Variable.FORCE] * d[Variable.DISPLACEMENT],
         pretty="A = F·S",
-    ),
-    Formula(
-        id="bridge_a_ek",
-        section="energy",
-        name="Мост: Работа равна изменению кинетической энергии",
-        result_variable=Variable.WORK,
-        requires=(Variable.KINETIC_ENERGY,),
-        calc=lambda d: d[Variable.KINETIC_ENERGY],
-        pretty="A = E_k",
-        is_bridge=True,
-        condition=_is_not_gas_thermo,
-    ),
-    Formula(
-        id="bridge_a_ep",
-        section="energy",
-        name="Мост: Работа подъёма равна потенциальной энергии",
-        result_variable=Variable.WORK,
-        requires=(Variable.POTENTIAL_ENERGY,),
-        calc=lambda d: d[Variable.POTENTIAL_ENERGY],
-        pretty="A = E_p",
-        is_bridge=True,
-        condition=_is_not_gas_thermo,
-    ),
-    Formula(
-        id="bridge_ep_ek",
-        section="energy",
-        name="Мост: Закон сохранения энергии E_p = E_k",
-        result_variable=Variable.POTENTIAL_ENERGY,
-        requires=(Variable.KINETIC_ENERGY,),
-        calc=lambda d: d[Variable.KINETIC_ENERGY],
-        pretty="E_p = E_k",
-        is_bridge=True,
-        condition=_no_friction,
-    ),
-    Formula(
-        id="bridge_ek_ep",
-        section="energy",
-        name="Мост: Закон сохранения энергии E_k = E_p",
-        result_variable=Variable.KINETIC_ENERGY,
-        requires=(Variable.POTENTIAL_ENERGY,),
-        calc=lambda d: d[Variable.POTENTIAL_ENERGY],
-        pretty="E_k = E_p",
-        is_bridge=True,
-        condition=_no_friction,
     ),
     Formula(
         id="en_power_mech",
@@ -682,6 +622,8 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="en_power_eta",
+        condition=lambda ctx: (Variable.EFFICIENCY in ctx.user_vars or
+            bool(ctx.user_vars & {Variable.POWER_MECH, Variable.WORK})),
         section="energy",
         name="Затраченная электрическая мощность через КПД",
         result_variable=Variable.POWER_EL,
@@ -704,6 +646,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="mkt_particles_nu",
+        condition=_non_photon_count,
         section="mkt",
         name="Число молекул через количество вещества и число Авогадро",
         result_variable=Variable.PARTICLES_COUNT,
@@ -722,6 +665,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="mkt_concentration",
+        condition=_non_photon_count,
         section="mkt",
         name="Число молекул через концентрацию и объём",
         result_variable=Variable.PARTICLES_COUNT,
@@ -1049,6 +993,9 @@ FORMULAS_LIST: list[Formula] = [
     # --- Первое начало термодинамики и процессы ---
     Formula(
         id="thermo_first_law",
+        condition=lambda ctx: (ctx.process is not None or Variable.DELTA_U in ctx.user_vars
+              or ctx.target_var == Variable.DELTA_U or bool(ctx.user_vars & {
+                  Variable.DEGREES_OF_FREEDOM, Variable.C_V, Variable.C_P})),
         section="thermodynamics",
         name="Первое начало термодинамики Q = ΔU + A",
         result_variable=Variable.HEAT,
@@ -1065,7 +1012,7 @@ FORMULAS_LIST: list[Formula] = [
         requires=(Variable.PRESSURE, Variable.DELTA_V),
         calc=lambda d: d[Variable.PRESSURE] * d[Variable.DELTA_V],
         pretty="A = p·ΔV",
-        condition=lambda ctx: ctx.process in (None, ThermoProcess.ISOBARIC),
+        condition=lambda ctx: ctx.process == ThermoProcess.ISOBARIC,
     ),
     Formula(
         id="thermo_work_isobaric_nurt",
@@ -1296,17 +1243,7 @@ FORMULAS_LIST: list[Formula] = [
         ),
         pretty="ΔT = Q / (c·m_rod)",
     ),
-    Formula(
-        id="bridge_q_a_mech",
-        section="thermodynamics",
-        name="Мост: Переход механической работы в теплоту Q = A",
-        result_variable=Variable.HEAT,
-        requires=(Variable.WORK,),
-        calc=lambda d: d[Variable.WORK],
-        pretty="Q = A",
-        is_bridge=True,
-        condition=_is_not_gas_thermo,
-    ),
+
     Formula(
         id="bridge_q_joule",
         section="thermodynamics",
@@ -1315,10 +1252,15 @@ FORMULAS_LIST: list[Formula] = [
         requires=(Variable.Q_JOULE,),
         calc=lambda d: d[Variable.Q_JOULE],
         pretty="Q = Q_joule",
+        condition=lambda ctx: (Variable.EFFICIENCY not in ctx.user_vars and ctx.process is None
+                               and ctx.target_var != Variable.EFFICIENCY),
         is_bridge=True,
     ),
     Formula(
         id="thermo_heater_eta",
+        condition=lambda ctx: (ctx.process is None and bool(ctx.user_vars & {
+            Variable.HEAT, Variable.SPECIFIC_HEAT, Variable.EFFICIENCY, Variable.LATENT_MELT,
+            Variable.LATENT_VAP, Variable.Q_JOULE})),
         section="thermodynamics",
         name="Полезное тепло с учётом КПД нагревателя",
         result_variable=Variable.HEAT,
@@ -1326,16 +1268,7 @@ FORMULAS_LIST: list[Formula] = [
         calc=lambda d: d[Variable.Q_JOULE] * d[Variable.EFFICIENCY],
         pretty="Q = η·Q_joule",
     ),
-    Formula(
-        id="bridge_q1_q",
-        section="thermodynamics",
-        name="Мост: Теплота нагревателя Q1 = Q",
-        result_variable=Variable.HEAT_HOT,
-        requires=(Variable.HEAT,),
-        calc=lambda d: d[Variable.HEAT],
-        pretty="Q1 = Q",
-        is_bridge=True,
-    ),
+
     Formula(
         id="thermo_engine_eta",
         section="thermodynamics",
@@ -1405,18 +1338,10 @@ FORMULAS_LIST: list[Formula] = [
         calc=lambda d: d[Variable.MAGNETIC_FLUX] * d[Variable.OMEGA],
         pretty="E_ind = Φ·ω",
     ),
-    Formula(
-        id="bridge_u_eind",
-        section="electrodynamics",
-        name="Мост: Напряжение равно ЭДС индукции U = E_ind",
-        result_variable=Variable.VOLTAGE,
-        requires=(Variable.EMF_IND,),
-        calc=lambda d: d[Variable.EMF_IND],
-        pretty="U = E_ind",
-        is_bridge=True,
-    ),
+
     Formula(
         id="el_cyclotron_v",
+        condition=lambda ctx: Variable.MAGNETIC_B in ctx.user_vars or ctx.target_var == Variable.MAGNETIC_B,
         section="electrodynamics",
         name="Скорость частицы в магнитном поле v = |q|·B·R / m",
         result_variable=Variable.VELOCITY,
@@ -1480,6 +1405,8 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="q_stopping_voltage",
+        condition=lambda ctx: bool(ctx.user_vars & {Variable.KINETIC_ENERGY, Variable.WORK_FUNCTION,
+                                                     Variable.STOPPING_VOLTAGE}),
         section="quantum",
         name="Запирающее напряжение U_stop = E_k / e",
         result_variable=Variable.STOPPING_VOLTAGE,
@@ -1487,19 +1414,11 @@ FORMULAS_LIST: list[Formula] = [
         calc=lambda d: _safe_div(d[Variable.KINETIC_ENERGY], d[Variable.ELEM_CHARGE]),
         pretty="U_stop = E_k / e",
     ),
-    Formula(
-        id="bridge_u_ustop",
-        section="quantum",
-        name="Мост: Напряжение цепи от фототока U = U_stop",
-        result_variable=Variable.VOLTAGE,
-        requires=(Variable.STOPPING_VOLTAGE,),
-        calc=lambda d: d[Variable.STOPPING_VOLTAGE],
-        pretty="U = U_stop",
-        is_bridge=True,
-        condition=lambda ctx: bool(ctx.user_vars & _QUANTUM_VARS) or ctx.target_var in _QUANTUM_VARS,
-    ),
+
     Formula(
         id="q_photons_count",
+        condition=lambda ctx: (ctx.process is None and bool(ctx.user_vars &
+            {Variable.PHOTON_ENERGY, Variable.FREQ_LIGHT, Variable.WAVELENGTH, Variable.MOMENTUM_PHOTONS})),
         section="quantum",
         name="Число излучённых фотонов N = Q / E_ph",
         result_variable=Variable.PARTICLES_COUNT,
@@ -1520,6 +1439,7 @@ FORMULAS_LIST: list[Formula] = [
     ),
     Formula(
         id="q_decay_activity",
+        condition=_non_photon_count,
         section="quantum",
         name="Активность радиоактивного распада A = λ·N",
         result_variable=Variable.ACTIVITY,
@@ -1528,3 +1448,24 @@ FORMULAS_LIST: list[Formula] = [
         pretty="A_act = λ·N",
     ),
 ]
+
+
+# The fixed coordinate is identical in both states of an isoprocess.
+for _process, _base, _start, _end, _delta in (
+    (ThermoProcess.ISOCHORIC, Variable.VOLUME, Variable.VOLUME_1, Variable.VOLUME_2, Variable.DELTA_V),
+    (ThermoProcess.ISOTHERMAL, Variable.TEMP, Variable.TEMP_1, Variable.TEMP_2, Variable.DELTA_TEMP),
+    (ThermoProcess.ISOBARIC, Variable.PRESSURE, Variable.PRESSURE_1, Variable.PRESSURE_2, None),
+):
+    for _left, _right in ((_start, _end), (_base, _end)):
+        FORMULAS_LIST.append(Formula(
+            f"fixed_{_left.value}_{_right.value}", "thermodynamics", "Постоянный параметр",
+            _right, (_left,), lambda d, key=_left: d[key],
+            f"{_right.value} = {_left.value} (const)",
+            condition=lambda ctx, process=_process: ctx.process == process,
+        ))
+    if _delta:
+        FORMULAS_LIST.append(Formula(
+            f"fixed_{_delta.value}", "thermodynamics", "Постоянный параметр",
+            _delta, (), lambda d: 0., f"{_delta.value} = 0 (const)", forward_only=True,
+            condition=lambda ctx, process=_process: ctx.process == process,
+        ))

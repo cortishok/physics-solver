@@ -84,6 +84,10 @@ class Variable(Enum):
     EFFICIENCY = "eta"
 
     # --- Функции матанализа ---
+    FORCE_X = "F(x)"
+    CURRENT_FUNC = "i(t)"
+    COORD_START = "x1"
+    COORD_END = "x2"
     X_FUNC = "x_func"
     V_FUNC = "v_func"
     A_FUNC = "a_func"
@@ -178,6 +182,21 @@ VARIABLE_DISPLAY_NAMES.update({
 
 # Единицы измерения СИ для вывода ответа
 VARIABLE_UNITS = {
+    Variable.FORCE_X: "Н",
+    Variable.CURRENT_FUNC: "А",
+    Variable.COORD_START: "м",
+    Variable.COORD_END: "м",
+    Variable.X_FUNC: "м",
+    Variable.V_FUNC: "м/с",
+    Variable.A_FUNC: "м/с²",
+    Variable.F_FUNC: "Н",
+    Variable.G_ACCEL: "м/с²",
+    Variable.SPEED_OF_LIGHT: "м/с",
+    Variable.PLANCK: "Дж·с",
+    Variable.ELEM_CHARGE: "Кл",
+    Variable.GAS_CONSTANT: "Дж/(моль·К)",
+    Variable.BOLTZMANN: "Дж/К",
+    Variable.AVOGADRO: "моль⁻¹",
     Variable.MASS: "кг",
     Variable.MASS_1: "кг",
     Variable.MASS_2: "кг",
@@ -282,6 +301,9 @@ for _v in Variable:
 
 STRING_TO_VARIABLE.update({
     # Функции
+    "s": Variable.DISPLACEMENT,
+    "t1": Variable.TIME_START,
+    "t2": Variable.TIME_END,
     "R_rad": Variable.RADIUS,
     "r": Variable.RADIUS,
     "x(t)": Variable.X_FUNC,
@@ -382,21 +404,23 @@ def resolve_variable_name(
     """
     name = raw_name.strip()
     val = str(raw_value_str).strip()
-    ctx = {str(k).strip() for k in (context_keys or ())}
+    ctx = {str(k).strip() for k in (context_keys or ())} - {name}
 
     if name == "R":
         if any(u in val for u in ("Ом", "кОм", "МОм", "мОм")):
             return Variable.RESISTANCE
         if any(u in val for u in ("м", "см", "мм", "км")):
             return Variable.RADIUS
-        if ctx & _ROTATION_CONTEXT_KEYS and not (ctx & _ELECTRIC_CONTEXT_KEYS):
+        if ctx & (_ROTATION_CONTEXT_KEYS | {"v", "a", "v_max", "mu"}) and not (ctx & _ELECTRIC_CONTEXT_KEYS):
             return Variable.RADIUS
         return Variable.RESISTANCE
 
     if name == "S":
         if any(u in val for u in ("м2", "м^2", "м²", "см2", "см^2", "см²", "мм2", "мм^2", "мм²")):
             return Variable.AREA
-        if ctx & {"B", "Phi", "P_press", "F_arch"} and not (ctx & {"v", "v0", "a", "t"}):
+        if val and val.endswith(("м", "nm", "um")):
+            return Variable.DISPLACEMENT
+        if ctx & {"B", "Phi", "P_press", "F_arch", "p", "P"} and not (ctx & {"v", "v0", "a", "t"}):
             return Variable.AREA
         return Variable.DISPLACEMENT
 
@@ -416,6 +440,8 @@ def resolve_variable_name(
             return Variable.TENSION
         if any(u in val for u in ("с", "мс", "мин", "ч")):
             return Variable.THOMSON_PERIOD if (ctx & {"L_ind", "C"}) else Variable.PERIOD
+        if ctx & {"m1","m2"} and "F" in ctx:
+            return Variable.TENSION
         if ctx & _THERMO_CONTEXT_KEYS:
             return Variable.TEMP
         if ctx & {"L_ind", "C"}:
@@ -433,13 +459,21 @@ def resolve_variable_name(
             return Variable.MOMENTUM
         if any(u in val for u in ("Н", "кН", "мН")):
             return Variable.WEIGHT
+        if ctx & {"S_area", "Area", "area", "S_pl"} or ("F" in ctx and "S" in ctx and not val):
+            return Variable.PRESSURE
+        if name == "P" and (ctx & {"I", "U_volt", "R_ohm", "Q_joule"}):
+            return Variable.POWER_EL
         if ctx & _THERMO_CONTEXT_KEYS:
             return Variable.PRESSURE
+        if name == "P" and "A" in ctx and "t" in ctx:
+            return Variable.POWER_MECH
         if name == "P" and (ctx & _ELECTRIC_CONTEXT_KEYS):
             return Variable.POWER_EL
         return Variable.MOMENTUM if name == "p" else Variable.WEIGHT
 
     if name in ("nu", "ν"):
+        if "об/" in val or (ctx & _ROTATION_CONTEXT_KEYS and not ctx & _QUANTUM_CONTEXT_KEYS):
+            return Variable.FREQUENCY_ROT
         if any(u in val for u in ("моль", "ммоль", "кмоль")):
             return Variable.AMOUNT_SUBSTANCE
         if any(u in val for u in ("Гц", "кГц", "МГц", "ГГц", "ТГц", "с^-1", "с⁻¹", "1/с")):
@@ -466,7 +500,7 @@ def resolve_variable_name(
             return Variable.INTERNAL_ENERGY
         if any(u in val for u in ("В", "мВ", "кВ", "МВ")):
             return Variable.VOLTAGE
-        if ctx & _THERMO_CONTEXT_KEYS and not (ctx & _ELECTRIC_CONTEXT_KEYS):
+        if ctx & (_THERMO_CONTEXT_KEYS - {"Q"}) and not (ctx & _ELECTRIC_CONTEXT_KEYS):
             return Variable.INTERNAL_ENERGY
         return Variable.VOLTAGE
 

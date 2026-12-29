@@ -1,206 +1,112 @@
-# test_benchmark.py
-import random
+"""Independent references. None means the problem needs clarification."""
 import math
-from typing import Dict, Any, List
+import unittest
 
-from variables import Variable
-from physics_formulas import FORMULAS, Formula
-from solver import solve_and_calculate, STRING_TO_VARIABLE
-from math_engine import parse_expr, Expr
+from solver import solve_and_calculate
 
-# 1. Автоматический генератор обратного словаря алиасов
-# Позволяет тесту имитировать реальный ввод пользователя (передает "m" вместо "mass")
-VAR_TO_ALIAS = {}
-for alias, var in STRING_TO_VARIABLE.items():
-    if var not in VAR_TO_ALIAS:
-        VAR_TO_ALIAS[var] = alias
-
-# 2. Моки (заглушки) для функциональных переменных матанализа
-FUNC_MOCKS = {
-    Variable.POSITION_FUNC: "3*t^2 - 5*t + 2",
-    Variable.VELOCITY_FUNC: "6*t - 5",
-    Variable.ACCELERATION_FUNC: "6",
-    Variable.FORCE_FUNC: "4*x + 1",
-    Variable.CURRENT_FUNC: "3*t^2 + 2*t",
-    Variable.MAGNETIC_FLUX_FUNC: "sin(2*t)",
-}
-
-VAR_BENCHMARK_RANGES: Dict[Variable, tuple] = {
-    Variable.MASS: (0.5, 10.0),
-    Variable.MASS_1: (1.0, 10.0),
-    Variable.MASS_2: (1.0, 10.0),
-    Variable.VELOCITY: (2.0, 25.0),
-    Variable.INITIAL_VELOCITY: (1.0, 10.0),
-    Variable.TIME: (1.0, 15.0),
-    Variable.TIME_DELTA: (0.1, 2.0),
-    Variable.ACCELERATION: (1.0, 8.0),
-    Variable.CENTRIPETAL_ACC: (2.0, 10.0),
-    Variable.RADIUS: (0.5, 5.0),
-    Variable.ANGULAR_VELOCITY: (1.0, 10.0),
-    Variable.FREQUENCY: (10.0, 100.0),
-    Variable.PERIOD: (0.1, 5.0),
-    Variable.HALF_LIFE: (10.0, 100.0),
-    Variable.FORCE: (5.0, 50.0),
-    Variable.AMPERE_FORCE: (1.0, 20.0),
-    Variable.FRICTION_FORCE: (2.0, 10.0),
-    Variable.GRAVITY_FORCE: (10.0, 100.0),
-    Variable.ELASTIC_FORCE: (5.0, 30.0),
-    Variable.COULOMB_FORCE: (1e-6, 1e-4),
-    Variable.STIFFNESS: (20.0, 200.0),
-    Variable.ELONGATION: (0.02, 0.2),
-    Variable.HEIGHT: (1.0, 20.0),
-    Variable.FRICTION_COEFF: (0.1, 0.4),
-    Variable.LENGTH: (0.2, 2.0),
-    Variable.TORQUE: (2.0, 20.0),
-    Variable.DISTANCE: (10.0, 100.0),
-    Variable.AREA: (0.01, 1.0),
-    Variable.WIRE_AREA: (1e-6, 1e-4),
-    Variable.VOLUME: (0.01, 0.5),
-    Variable.DENSITY: (800.0, 1200.0),
-    Variable.HYDROSTATIC_PRESSURE: (1000.0, 10000.0),
-    Variable.ARCHIMEDES_FORCE: (5.0, 50.0),
-    Variable.MOLE_AMOUNT: (1.0, 5.0),
-    Variable.TEMPERATURE: (280.0, 450.0),
-    Variable.PRESSURE: (50000.0, 200000.0),
-    Variable.CONCENTRATION: (1e24, 1e25),
-    Variable.MOLECULE_KINETIC: (1e-21, 5e-21),
-    Variable.SPECIFIC_HEAT: (400.0, 4200.0),
-    Variable.FUSION_HEAT: (1e5, 3e5),
-    Variable.VAPOR_HEAT: (1e6, 2.5e6),
-    Variable.HEAT: (500.0, 5000.0),
-    Variable.HEAT_HOT: (1000.0, 2000.0),
-    Variable.HEAT_COLD: (200.0, 600.0),
-    Variable.TEMP_HOT: (400.0, 600.0),
-    Variable.TEMP_COLD: (250.0, 350.0),
-    Variable.WORK: (100.0, 2000.0),
-    Variable.USEFUL_WORK: (200.0, 800.0),
-    Variable.TOTAL_WORK: (1000.0, 1500.0),
-    Variable.EFFICIENCY: (0.2, 0.8),
-    Variable.CARNOT_EFFICIENCY: (0.3, 0.7),
-    Variable.INTERNAL_ENERGY: (300.0, 1500.0),
-    Variable.POWER: (50.0, 500.0),
-    Variable.VOLTAGE: (10.0, 220.0),
-    Variable.CURRENT: (0.5, 10.0),
-    Variable.RESISTANCE: (2.0, 50.0),
-    Variable.INTERNAL_RESISTANCE: (0.5, 2.0),
-    Variable.EMF: (5.0, 24.0),
-    Variable.CHARGE: (1e-6, 1e-4),
-    Variable.CHARGE_1: (1e-6, 1e-5),
-    Variable.CHARGE_2: (2e-6, 1e-5),
-    Variable.CAPACITANCE: (1e-6, 1e-4),
-    Variable.MAGNETIC_FIELD: (0.1, 2.0),
-    Variable.MAGNETIC_FLUX: (0.01, 0.5),
-    Variable.FLUX_DELTA: (0.01, 0.1),
-    Variable.INDUCTANCE: (0.01, 0.5),
-    Variable.WAVELENGTH: (400e-9, 700e-9),
-    Variable.OBJECT_DISTANCE: (0.2, 1.0),
-    Variable.IMAGE_DISTANCE: (0.2, 1.0),
-    Variable.FOCAL_LENGTH: (0.05, 0.15),
-    Variable.OPTICAL_POWER: (5.0, 20.0),
-    Variable.DIFFRACTION_D: (1e-5, 5e-5),
-    Variable.DIFFRACTION_ORDER: (1.0, 3.0),
-    Variable.REFRACTIVE_INDEX: (1.2, 1.8),
-    Variable.LIGHT_SPEED_MEDIUM: (1.5e8, 2.2e8),
-    Variable.WORK_FUNCTION: (2e-19, 5e-19),
-    Variable.INITIAL_PARTICLES: (1e6, 1e8),
-    Variable.RESISTIVITY: (1e-7, 1e-6),
-    Variable.ELECTRIC_FIELD: (100.0, 5000.0),
-    Variable.ELECTRON_KINETIC: (1e-19, 8e-19),
-    Variable.STOPPING_VOLTAGE: (0.5, 5.0),
-    Variable.RED_LIMIT_FREQ: (3e14, 8e14),
-    Variable.ACTIVITY: (100.0, 10000.0),
-    Variable.DECAY_CONSTANT: (1e-6, 1e-4),
-    Variable.HUMIDITY: (0.2, 0.9),
-    Variable.VAPOR_PRESSURE: (500.0, 1500.0),
-    Variable.SATURATED_VAPOR_PRESSURE: (2000.0, 3500.0),
-    Variable.VAPOR_DENSITY: (0.005, 0.015),
-    Variable.SATURATED_VAPOR_DENSITY: (0.02, 0.04),
-    Variable.COORD_START: (0.0, 1.0),
-    Variable.COORD_END: (2.0, 5.0),
-    Variable.TIME_START: (0.0, 1.0),
-    Variable.TIME_END: (2.0, 5.0),
-}
+CASES = [
+    ("velocity", dict(v0=2,a=3,t=4), "v", 14, "м/с"),
+    ("uniform", dict(v="72 км/ч",t="2 мин"), "S", 2400, "м"),
+    ("uniform_inverse", dict(S="1 км", t=50), "v", 20, "м/с"),
+    ("accelerated", dict(v0=4,a=-2,t=3), "S", 3, "м"),
+    ("final_velocity", dict(v=8,a=2,t=3), "S", 15, "м"),
+    ("accel_given_v", dict(S=15,v=8,t=3), "a", 2, "м/с²"),
+    ("initial_velocity", dict(S=15,v=8,t=3), "v0", 2, "м/с"),
+    ("time", dict(S=32,v0=0,a=4), "t", 4, "с"),
+    ("time_ambiguous", dict(S=15,v0=10,a=-2), "t", None),
+    ("time_zero_and_return", dict(S=0,v0=10,a=-2), "t", None),
+    ("no_time", dict(S=30,v0=3,a=-2), "t", None),
+    ("no_v0", dict(S=9,t=3), "a", None),
+    ("no_rest", dict(**{"a(t)":"2"}, t_start=0,t_end=3), "v", None),
+    ("newton", dict(m="500 г",a=-4), "F", -2, "Н"),
+    ("momentum", dict(m=2,v=-4), "p", -8, "кг·м/с"),
+    ("energy", dict(m=2,v=3,h=4), "E_mech", 89, "Дж"),
+    ("no_equivalence", dict(m=2,h=4), "E_k", None),
+    ("no_work", dict(m=2,v=3), "A", None),
+    ("no_heat", dict(A=20), "Q", None),
+    ("no_full_energy", dict(m=2,h=4), "E_mech", None),
+    ("no_speed", dict(mu=0.4,R_radius=10), "v", None),
+    ("speed_limit", dict(mu=0.4,R_radius=10), "v_max", math.sqrt(40), "м/с"),
+    ("gravity", dict(m=2,E_p=60,h=3), "g", 10, "м/с²"),
+    ("pressure", dict(F="100 Н",S="5 см²"), "P", 200000, "Па"),
+    ("area", dict(F=50,P="2 кПа"), "S", .025, "м²"),
+    ("rotation", dict(freq_rot="120 об/мин"), "T", .5, "с"),
+    ("radius", dict(omega=2,v=10), "R", 5, "м"),
+    ("omega", dict(omega="60 об/мин",R_radius=2), "v", 4*math.pi, "м/с"),
+    ("incline", dict(m=2,a=1,mu=.2,alpha=30), "F_pull", 12+2*math.sqrt(3), "Н"),
+    ("net_force", dict(m=2,a=1,mu=.2,alpha=30), "F", 2, "Н"),
+    ("collision", dict(m1=2,m2=3,v1=4,v2=-1), "u", 1, "м/с"),
+    ("neutral", dict(I=0,U=0), "R", None),
+    ("ohm", dict(R="2 кОм",U="12 В"), "I", .006, "А"),
+    ("ohm_pico", dict(R="1 МОм",U="1 мкВ"), "I", 1e-12, "А"),
+    ("joule", dict(U=220,R=50,t="10 мин"), "Q", 580800, "Дж"),
+    ("heater", dict(U=220,R=50,t="10 мин",eta="80%"), "Q", 464640, "Дж"),
+    ("capacitor", dict(C="1 мкФ",L="4 мГн"), "T", 2*math.pi*math.sqrt(4e-9), "с"),
+    ("wrong_mass", dict(m="2 с",a=3), "F", None),
+    ("wrong_acceleration", dict(m=2,a="3 м/с"), "F", None),
+    ("wrong_func", {"v(t)":"2*t кг","t":3}, "v", None),
+    ("wrong_constant", dict(g="10 кг",m=1,h=3), "E_p", None),
+    ("duplicate", dict(v0=1,v_0=2,t=3,a=2), "v", None),
+    ("contradiction", dict(v0=0,v=20,t=3,a=2), "S", None),
+    ("bad_ohm", dict(I=2,U=3,R=5), "P_el", None),
+    ("negative_energy", dict(E_k="-1 эВ",m=1), "v", None),
+    ("celsius", dict(m=2,c=4200,delta_T="3 °C"), "Q", 25200, "Дж"),
+    ("n2", dict(m="28 г",V="30 л",v_rms=600), "p", 112000, "Па"),
+    ("gas", dict(nu="2 моль",T="27 °C",V="30 л"), "p", 166283.1, "Па"),
+    ("internal", dict(i=3,p="1 атм",V="3 л"), "U", 450, "Дж"),
+    ("particle_mass", dict(M="O2"), "m0", .032/6e23, "кг"),
+    ("micro", dict(E_k_avg=6.21e-21), "T", 300, "К"),
+    ("isoT", dict(process="изотерма",nu=2,T=300,V1=10,V2=20), "A", 4986*math.log(2), "Дж"),
+    ("isoV", dict(process="изохора",Q=30), "delta_U", 30, "Дж"),
+    ("isoP", dict(process="изобара",p1="100 кПа",V1="1 л",V2="4 л"), "A", 300, "Дж"),
+    ("adiabatic", dict(process="адиабатный",delta_U=-42), "A", 42, "Дж"),
+    ("bad_process", dict(process="изохора",V1=2,V2=3), "A", None),
+    ("bad_isoT", dict(process="изотерма",T1=300,T2=320), "delta_U", None),
+    ("bad_adiabatic", dict(process="адиабатный",Q=7,A=2), "delta_U", None),
+    ("photon", dict(lambda_wave="400 нм",A_vyh="2 эВ"), "U_stop", 1.09375, "В"),
+    ("no_photo", dict(lambda_wave="800 нм",A_vyh="2 эВ"), "U_stop", None),
+    ("threshold", dict(E_ph="2 эВ",A_vyh="2 эВ"), "U_stop", 0, "В"),
+    ("photon_inverse", dict(E_ph="2 эВ"), "nu_freq", 3.2e-19/6.6e-34, "Гц"),
+    ("photo_inverse", dict(U_stop="1 В",A_vyh="2 эВ"), "E_ph", 4.8e-19, "Дж"),
+    ("planck", dict(E_ph=3.3e-19,nu_freq=5e14), "h_planck", 6.6e-34, "Дж·с"),
+    ("decay", dict(N_particles=1e12,lambda_decay=1e-8), "A_act", 10000, "Бк"),
+    ("derivative", {"x(t)":"3*t^2-5*t+2 м","t":3,"m":2}, "p", 26, "кг·м/с"),
+    ("micro_derivative", {"x(t)":"1e-12*t^2 м","t":3}, "v", 6e-12, "м/с"),
+    ("log", {"x(t)":"log10(t)","t":2}, "v", 1/(2*math.log(10)), "м/с"),
+    ("exact", {"x(t)":"g*t^2/2","t":2}, "v", 19.62, "м/с", "exact"),
+    ("custom", {"x(t)":"g*t^2/2","g":1.62,"t":2}, "v", 3.24, "м/с"),
+    ("typo", {"x(t)":"z*t+8","t":2}, "a", None),
+    ("integral", {"v(t)":"3*t^2+2*t","t_start":1,"t_end":3}, "S", 34, "м"),
+    ("long_time", {"v(t)":"3","t_start":1e10,"t_end":1e10+1}, "S", 3, "м"),
+    ("nonuniform", {"v(t)":"t^2","t":3,"v0":0}, "S", 9, "м"),
+    ("function_speed", {"x(t)":"t^3","t":2,"v0":0}, "v", 12, "м/с"),
+]
 
 
-def run_benchmark():
-    print("=" * 68)
-    print(" 🚀 СТРОГИЙ БЕНЧМАРК (ВКЛЮЧАЯ АНАЛИТИЧЕСКИЙ МАТАНАЛИЗ)")
-    print("=" * 68)
+def evaluate(name, given, target, expected, unit="", mode="ege"):
+    result = solve_and_calculate(given, target, mode=mode)
+    if result.get("error"):
+        return ("rejected" if expected is None else "missing"), result["error"].splitlines()[0]
+    if expected is None:
+        return "unsafe", result["final_answer_str"]
+    if result["unit"] != unit or not math.isclose(result["result"], expected, rel_tol=1e-9):
+        return "wrong", result["final_answer_str"]
+    return "correct", result["final_answer_str"]
 
-    random.seed(42)
-    samples_per_formula = 5
-    passed_by_formula: Dict[str, int] = {}
-    total_by_formula: Dict[str, int] = {}
 
-    for formula_id, formula in FORMULAS.items():
-        total_by_formula[formula_id] = samples_per_formula
-        passed_by_formula[formula_id] = 0
+class ReferenceCases(unittest.TestCase):
+    pass
 
-        for _ in range(samples_per_formula):
-            env_sim: Dict[Variable, Any] = {}
-            given_inputs: Dict[str, str] = {}
 
-            # Генерация входных данных
-            for req in formula.requires:
-                alias = VAR_TO_ALIAS.get(req, req.value)
-                
-                if req in FUNC_MOCKS:
-                    # Подстановка функционального выражения
-                    expr_str = FUNC_MOCKS[req]
-                    env_sim[req] = parse_expr(expr_str)
-                    given_inputs[alias] = expr_str
-                else:
-                    # Случайное число для скалярных величин
-                    v_min, v_max = VAR_BENCHMARK_RANGES.get(req, (1.0, 10.0))
-                    val = random.uniform(v_min, v_max)
+def check(case):
+    def test(self):
+        status, detail = evaluate(*case)
+        self.assertIn(status, ("correct", "rejected"), (case, detail))
+    return test
 
-                    if req == Variable.OBJECT_DISTANCE and Variable.FOCAL_LENGTH in formula.requires:
-                        val = 0.30
-                    elif req == Variable.FOCAL_LENGTH and Variable.OBJECT_DISTANCE in formula.requires:
-                        val = 0.10
 
-                    env_sim[req] = val
-                    given_inputs[alias] = f"{val:.8e}"
-
-            target_alias = VAR_TO_ALIAS.get(formula.result_variable, formula.result_variable.value)
-
-            try:
-                # 1. Считаем эталон
-                expected_val = formula.calc(env_sim)
-                # 2. Считаем через солвер
-                calc_val = solve_and_calculate(given_inputs, target_alias, verbose=False)
-
-                # 3. Сравнение (учитывая объекты Expr)
-                if isinstance(expected_val, Expr) and isinstance(calc_val, Expr):
-                    test_env = {"t": 2.0, "x": 2.0}
-                    e_val = expected_val.eval(test_env)
-                    c_val = calc_val.eval(test_env)
-                    if math.isclose(e_val, c_val, rel_tol=1e-4, abs_tol=1e-12):
-                        passed_by_formula[formula_id] += 1
-                elif calc_val is not None and not isinstance(calc_val, Expr):
-                    if math.isclose(float(calc_val), float(expected_val), rel_tol=1e-4, abs_tol=1e-12):
-                        passed_by_formula[formula_id] += 1
-            except Exception:
-                pass
-
-    col_name = 42
-    print(f"{'Формула':<{col_name}} {'Точность':<10} {'Успешно'}")
-    print("-" * 68)
-
-    all_scores = []
-    for f_id in FORMULAS.keys():
-        n_passed = passed_by_formula.get(f_id, 0)
-        n_total = total_by_formula.get(f_id, 5)
-        score = n_passed / n_total
-        all_scores.append(score)
-        f_name = f_id if len(f_id) <= (col_name - 3) else (f_id[:col_name - 4] + "...")
-        print(f"{f_name:<{col_name}} {score:<10.2f} {n_passed}/{n_total}")
-
-    mean_acc = sum(all_scores) / len(all_scores) if all_scores else 0.0
-    print("=" * 68)
-    print(f"{'ИТОГОВАЯ ТОЧНОСТЬ (PHYSICAL ACCURACY):':<{col_name}} {mean_acc * 100:.1f}%")
-    print("=" * 68)
-
+for case in CASES:
+    setattr(ReferenceCases, "test_" + case[0], check(case))
 
 if __name__ == "__main__":
-    run_benchmark()
+    unittest.main()

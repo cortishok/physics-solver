@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 import math
 import operator
 import re
@@ -53,8 +54,6 @@ SAFE_FUNCTIONS = {
     "abs": abs,
 }
 
-_NON_POLY_MARKERS = tuple(SAFE_FUNCTIONS.keys()) + ("/",)
-
 
 def _insert_implicit_multiplication(s: str) -> str:
     """
@@ -67,7 +66,8 @@ def _insert_implicit_multiplication(s: str) -> str:
         r"(\d(?<!e)(?<!E))\s*([a-zA-Z(])",
         lambda m: (
             m.group(0)
-            if m.group(2) in ("e", "E") and re.match(r"^[eE][+-]?\d", s[m.start(2):])
+            if (m.group(2) in ("e", "E") and re.match(r"^[eE][+-]?\d", s[m.start(2):]))
+            or (m.group(2) == "(" and re.search(r"log(?:10|2)$", s[:m.end(1)]))
             else f"{m.group(1)}*{m.group(2)}"
         ),
         s,
@@ -87,6 +87,7 @@ def _insert_implicit_multiplication(s: str) -> str:
     return s
 
 
+@lru_cache(maxsize=512)
 def normalize_expr(expr: str) -> str:
     """Приводит запись к синтаксису Python, расставляет неявное умножение и проверяет AST."""
     if not isinstance(expr, str):
@@ -106,6 +107,45 @@ def normalize_expr(expr: str) -> str:
     except SyntaxError as exc:
         raise ValueError(f"Ошибка синтаксиса в формуле '{expr}': {exc}") from exc
     return cleaned
+
+
+@lru_cache(maxsize=512)
+def _tree(cleaned):
+    return ast.parse(cleaned, mode="eval")
+
+
+def bind_expression(expr, var="t", mode=DEFAULT_MODE, overrides=None):
+    """Resolve constants once, before differentiation can erase unknown names."""
+    values = get_constants(mode)
+    values.update(overrides or {})
+
+    class Bind(ast.NodeTransformer):
+        def visit_Call(self, node):
+            if (not isinstance(node.func, ast.Name) or node.func.id not in SAFE_FUNCTIONS
+                    or len(node.args) != 1 or node.keywords):
+                raise ValueError("Ожидается известная функция с одним аргументом")
+            node.args = [self.visit(node.args[0])]
+            return node
+
+        def visit_Name(self, node):
+            if node.id == var:
+                return node
+            if node.id not in values:
+                raise ValueError(f"Неизвестная величина {node.id} в функции")
+            return ast.parse(repr(float(values[node.id])), mode="eval").body
+
+        def visit_Constant(self, node):
+            if type(node.value) not in (int, float) or not math.isfinite(node.value):
+                raise ValueError("Недопустимая константа")
+            return node
+
+        def generic_visit(self, node):
+            if type(node) not in (ast.Expression, ast.BinOp, ast.UnaryOp, *SAFE_OPERATORS):
+                raise ValueError("Недопустимая операция в выражении")
+            return super().generic_visit(node)
+
+    tree = Bind().visit(ast.parse(normalize_expr(expr), mode="eval"))
+    return ast.unparse(tree).replace("**", "^")
 
 
 def _real_pow(left: float, right: float) -> float:
@@ -136,7 +176,7 @@ def eval_ast(
 ) -> float:
     """Безопасное вычисление математического выражения через AST с поддержкой констант и ОДЗ."""
     cleaned = normalize_expr(expr)
-    tree = ast.parse(cleaned, mode="eval")
+    tree = _tree(cleaned)
 
     variables = get_constants(mode)
     if env:
@@ -171,11 +211,13 @@ def eval_ast(
             func_name = node.func.id
             if func_name not in SAFE_FUNCTIONS:
                 raise ValueError(f"Неизвестная функция '{func_name}'")
-            if len(node.args) != 1:
+            if len(node.args) != 1 or node.keywords:
                 raise ValueError(f"Функция '{func_name}' принимает ровно 1 аргумент")
             arg_val = _eval(node.args[0])
 
             # Явная проверка области определения (ОДЗ) функций
+            if func_name in ("tan", "tg") and abs(math.cos(arg_val)) < 1e-15:
+                raise ValueError("Тангенс не определён")
             if func_name == "sqrt" and arg_val < 0:
                 raise ValueError(f"Математическая ошибка: корень из отрицательного числа ({arg_val})")
             if func_name in ("asin", "arcsin", "acos", "arccos") and (arg_val < -1.0 or arg_val > 1.0):
@@ -225,8 +267,8 @@ def symbolic_derivative_str(expr: str, var: str = "t") -> str:
     Аналитическое дифференцирование полиномов, тригонометрии, обратных и гиперболических
     функций, корней, экспонент и логарифмов по переменной var.
     """
-    cleaned = normalize_expr(expr)
-    tree = ast.parse(cleaned, mode="eval")
+    cleaned = normalize_expr(bind_expression(expr, var))
+    tree = _tree(cleaned)
 
     def _diff(node):
         if isinstance(node, ast.Constant):
@@ -275,7 +317,7 @@ def symbolic_derivative_str(expr: str, var: str = "t") -> str:
                 # Случай a^u(t) (показательная функция с константным основанием)
                 a_val = _const_value(node.left)
                 if a_val is not None and a_val > 0.0:
-                    ln_a = ast.Constant(value=round(math.log(a_val), 6))
+                    ln_a = ast.Constant(value=math.log(a_val))
                     pow_term = ast.BinOp(left=node, op=ast.Mult(), right=ln_a)
                     return ast.BinOp(left=pow_term, op=ast.Mult(), right=_diff(node.right))
 
@@ -315,10 +357,10 @@ def symbolic_derivative_str(expr: str, var: str = "t") -> str:
             if fn in ("log", "ln"):
                 return ast.BinOp(left=arg_d, op=ast.Div(), right=arg)
             if fn == "log10":
-                denom = ast.BinOp(left=arg, op=ast.Mult(), right=ast.Constant(value=round(math.log(10.0), 6)))
+                denom = ast.BinOp(left=arg, op=ast.Mult(), right=ast.Constant(value=math.log(10.0)))
                 return ast.BinOp(left=arg_d, op=ast.Div(), right=denom)
             if fn == "log2":
-                denom = ast.BinOp(left=arg, op=ast.Mult(), right=ast.Constant(value=round(math.log(2.0), 6)))
+                denom = ast.BinOp(left=arg, op=ast.Mult(), right=ast.Constant(value=math.log(2.0)))
                 return ast.BinOp(left=arg_d, op=ast.Div(), right=denom)
             if fn == "sinh":
                 return ast.BinOp(left=_call_node("cosh", arg), op=ast.Mult(), right=arg_d)
@@ -334,8 +376,7 @@ def symbolic_derivative_str(expr: str, var: str = "t") -> str:
         raise ValueError(f"Не удалось продифференцировать выражение '{expr}'")
 
     diff_tree = ast.Expression(body=_simplify_ast(_diff(tree.body)))
-    raw = ast.unparse(diff_tree).replace("**", "^")
-    return simplify_polynomial_str(raw, var)
+    return ast.unparse(diff_tree).replace("**", "^")
 
 
 def _simplify_ast(node):
@@ -401,59 +442,9 @@ def simplify_polynomial_str(
     var: str = "t",
     mode: ConstantMode = DEFAULT_MODE,
 ) -> str:
-    """
-    Приводит полиномиальные выражения до 4-й степени вида '20 + 2*2*t + 3*3*t^2' к '20 + 4*t + 9*t^2'.
-    Для тригонометрических, показательных или дробных функций возвращает аккуратное AST-выражение.
-    """
-    if any(marker in expr for marker in _NON_POLY_MARKERS):
-        return expr
-    try:
-        pts = [0.0, 1.0, 2.0, 3.0, 4.0]
-        vals = [eval_ast(expr, {var: p}, mode=mode) for p in pts]
-        coeffs = [
-            vals[0],
-            (-25 * vals[0] + 48 * vals[1] - 36 * vals[2] + 16 * vals[3] - 3 * vals[4]) / 12.0,
-            (35 * vals[0] - 104 * vals[1] + 114 * vals[2] - 56 * vals[3] + 11 * vals[4]) / 24.0,
-            (-5 * vals[0] + 18 * vals[1] - 24 * vals[2] + 14 * vals[3] - 3 * vals[4]) / 12.0,
-            (vals[0] - 4 * vals[1] + 6 * vals[2] - 4 * vals[3] + vals[4]) / 24.0,
-        ]
-        test_v = 1.5
-        poly_val = sum(coeffs[i] * (test_v ** i) for i in range(5))
-        if abs(poly_val - eval_ast(expr, {var: test_v}, mode=mode)) > 1e-6:
-            return expr
-
-        terms = []
-        for deg, c in enumerate(coeffs):
-            if abs(c) < 1e-9:
-                continue
-            c_clean = int(round(c)) if abs(c - round(c)) < 1e-7 else round(c, 6)
-            if deg == 0:
-                terms.append(f"{c_clean}")
-            elif deg == 1:
-                if c_clean == 1:
-                    terms.append(f"{var}")
-                elif c_clean == -1:
-                    terms.append(f"-{var}")
-                else:
-                    terms.append(f"{c_clean}*{var}")
-            else:
-                if c_clean == 1:
-                    terms.append(f"{var}^{deg}")
-                elif c_clean == -1:
-                    terms.append(f"-{var}^{deg}")
-                else:
-                    terms.append(f"{c_clean}*{var}^{deg}")
-        if not terms:
-            return "0"
-        res = terms[0]
-        for term in terms[1:]:
-            if term.startswith("-"):
-                res += f" - {term[1:]}"
-            else:
-                res += f" + {term}"
-        return res
-    except Exception:
-        return expr
+    """Only fold exact syntax subtrees. Sampling can destroy small coefficients."""
+    node = ast.parse(normalize_expr(expr), mode="eval").body
+    return ast.unparse(_simplify_ast(node)).replace("**", "^")
 
 
 def scale_function_str(
@@ -463,7 +454,7 @@ def scale_function_str(
     mode: ConstantMode = DEFAULT_MODE,
 ) -> str:
     """Умножает аналитическую функцию на скаляр (например, F(t) = m * a(t))."""
-    f_clean = int(round(factor)) if abs(factor - round(factor)) < 1e-7 else factor
+    f_clean = float(factor)
     scaled_raw = f"({f_clean}) * ({expr})"
     return simplify_polynomial_str(scaled_raw, var, mode=mode)
 
@@ -477,23 +468,32 @@ def definite_integral(
     mode: ConstantMode = DEFAULT_MODE,
 ) -> float:
     """Численное интегрирование методом Симпсона по произвольной переменной var (по умолчанию 't')."""
-    normalize_expr(expr)
-    if math.isclose(t_start, t_end):
+    if t_start == t_end:
         return 0.0
-    if steps < 2:
-        steps = 2
-    if steps % 2 != 0:
-        steps += 1
-    h = (t_end - t_start) / steps
-    total = eval_ast(expr, {var: t_start}, mode=mode) + eval_ast(expr, {var: t_end}, mode=mode)
-    for i in range(1, steps):
-        x_val = t_start + i * h
-        weight = 4.0 if i % 2 == 1 else 2.0
-        total += weight * eval_ast(expr, {var: x_val}, mode=mode)
-    result = total * h / 3.0
-    if not math.isfinite(result):
-        raise ValueError(f"Математическая ошибка: интеграл выражения '{expr}' расходится")
-    return result
+    expr = bind_expression(expr, var, mode)
+
+    def estimate(n):
+        h = (t_end - t_start) / n
+        terms = []
+        for j in range(n + 1):
+            x = t_end if j == n else t_start + h*j
+            w = 1 if j in (0, n) else (4 if j % 2 else 2)
+            terms.append(w * eval_ast(expr, {var: x}, mode=mode))
+        return math.fsum(terms)*h/3, math.fsum(map(abs, terms))*abs(h)/3
+
+    n = max(2, steps + steps % 2)
+    previous, _ = estimate(n)
+    # Use an offset grid too: doubling alone can repeat aliasing errors.
+    for _ in range(7):
+        n *= 2
+        value, scale = estimate(n)
+        tolerance = 1e-9 * abs(value) + 1e-13 * scale
+        if math.isfinite(value) and abs(value - previous) <= tolerance:
+            other, _ = estimate(n+2)
+            if abs(value - other) <= tolerance:
+                return value
+        previous = value
+    raise ValueError("Не удалось подтвердить сходимость интеграла")
 
 
 # --- РЕШАТЕЛЬ ЛИНЕЙНЫХ СИСТЕМ 2x2 И НЕЯВНЫХ УРАВНЕНИЙ ---
@@ -507,9 +507,13 @@ def solve_linear_2x2(
     a1*x + b1*y = c1
     a2*x + b2*y = c2
     """
+    scale1, scale2 = max(abs(a1), abs(b1)), max(abs(a2), abs(b2))
+    if not scale1 or not scale2:
+        raise ValueError("Вырожденная система")
+    a1,b1,c1 = a1/scale1,b1/scale1,c1/scale1
+    a2,b2,c2 = a2/scale2,b2/scale2,c2/scale2
     det = a1 * b2 - a2 * b1
-    scale = max(abs(a1), abs(b1), abs(a2), abs(b2), 1.0)
-    if abs(det) < 1e-12 * (scale ** 2):
+    if abs(det) <= 1e-12 * (abs(a1*b2) + abs(a2*b1)):
         raise ValueError("Система уравнений вырождена (определитель равен 0)")
     x = (c1 * b2 - c2 * b1) / det
     y = (a1 * c2 - a2 * c1) / det
@@ -518,6 +522,8 @@ def solve_linear_2x2(
 
 # Величины, которые физически строго больше 0
 STRICTLY_POSITIVE_VARS: set[Variable] = {
+    Variable.PLANCK, Variable.ELEM_CHARGE, Variable.SPEED_OF_LIGHT,
+    Variable.BOLTZMANN, Variable.AVOGADRO, Variable.GAS_CONSTANT,
     Variable.MASS,
     Variable.MASS_1,
     Variable.MASS_2,
@@ -566,6 +572,8 @@ NON_NEGATIVE_VARS: set[Variable] = STRICTLY_POSITIVE_VARS | {
     Variable.TIME,
     Variable.TIME_START,
     Variable.TIME_END,
+    Variable.G_ACCEL, Variable.NORMAL_FORCE, Variable.STOPPING_VOLTAGE,
+    Variable.TENSION, Variable.Q_JOULE, Variable.HEAT_COLD, Variable.HEAT_HOT,
     Variable.HEIGHT,
     Variable.VELOCITY_MAX,
     Variable.OMEGA,
@@ -595,189 +603,128 @@ def solve_implicit_detailed(
     target_var: Variable,
     expected_result: float,
 ) -> ImplicitSolveResult:
-    """
-    Выражает неизвестную переменную target_var из формулы calc_func.
-    Сначала пробует аналитическое решение (линейное / квадратное уравнение),
-    при двух положительных корнях возвращает предупреждение, затем подключает метод Ньютона.
-    """
-    must_be_strictly_positive = target_var in STRICTLY_POSITIVE_VARS
-    must_be_non_negative = target_var in NON_NEGATIVE_VARS
+    """Try elementary inverses and verify each in the original equation."""
+    def evaluate(x):
+        value = float(calc_func({**known_vars, target_var: x}))
+        if not math.isfinite(value):
+            raise ValueError("Нечисловой результат")
+        return value
 
-    def f(x: float) -> float:
-        test_env = dict(known_vars)
-        test_env[target_var] = x
-        return float(calc_func(test_env)) - expected_result
-
-    # Масштаб допуска с учётом микро- и квантовых порядков (10^-34 .. 10^15)
-    res_tol = 1e-11 * abs(expected_result) if abs(expected_result) > 0.0 else 1e-12
-    verify_tol = max(1e-8 * abs(expected_result), 1e-26) if abs(expected_result) > 0.0 else 1e-9
-
-    # 1. Проверка на чистый ноль (только если величина может равняться нулю)
-    if not must_be_strictly_positive:
+    def agrees(x):
+        if not math.isfinite(x):
+            return False
+        if target_var in STRICTLY_POSITIVE_VARS and x <= 0:
+            return False
+        if target_var in NON_NEGATIVE_VARS and x < 0:
+            return False
         try:
-            val_at_zero = f(0.0)
-            if math.isfinite(val_at_zero) and abs(val_at_zero) <= res_tol:
-                return ImplicitSolveResult(value=0.0, all_roots=(0.0,))
-        except Exception:
-            pass
+            return math.isclose(evaluate(x), expected_result, rel_tol=1e-10)
+        except (ArithmeticError, ValueError):
+            return False
 
-    # 2. Аналитический решатель для линейных и квадратных уравнений: A*x^2 + B*x + C = 0
-    try:
-        y0 = f(0.0)
-        y1 = f(1.0)
-        y2 = f(2.0)
-        y3 = f(3.0)
-        if all(math.isfinite(v) for v in (y0, y1, y2, y3)):
-            d3 = y3 - 3.0 * y2 + 3.0 * y1 - y0
-            scale_poly = max(abs(y0), abs(y1), abs(y2), abs(y3), abs(expected_result), 1e-30)
-            if abs(d3) <= 1e-9 * scale_poly:
-                c_coeff = y0
-                a_coeff = 0.5 * (y2 - 2.0 * y1 + y0)
-                b_coeff = y1 - y0 - a_coeff
+    def result(candidates):
+        roots = []
+        for x in candidates:
+            if agrees(x) and not any(math.isclose(x, r, rel_tol=1e-10) for r in roots):
+                roots.append(x)
+        if len(roots) > 1:
+            if len(roots) == 2 and math.isclose(roots[0], -roots[1], rel_tol=1e-10):
+                return ImplicitSolveResult(max(roots), tuple(roots),
+                    f"Известен только модуль {target_var.value}. Знак не определяется.")
+            raise ValueError(f"Неоднозначно: {target_var.value} имеет несколько решений {roots}")
+        if roots:
+            return ImplicitSolveResult(roots[0], tuple(roots))
+        return None
 
-                # Проверка в дробной точке x = 0.5 (отсекает корни, синусы и гиперболы)
-                y_half_expected = a_coeff * 0.25 + b_coeff * 0.5 + c_coeff
-                if abs(f(0.5) - y_half_expected) <= 1e-8 * scale_poly:
-                    if abs(a_coeff) <= 1e-12 * scale_poly and abs(b_coeff) > 1e-12 * scale_poly:
-                        # Линейное уравнение B*x + C = 0
-                        root = -c_coeff / b_coeff
-                        if math.isfinite(root) and abs(f(root)) <= verify_tol:
-                            if must_be_strictly_positive:
-                                if root > 0.0:
-                                    return ImplicitSolveResult(value=root, all_roots=(root,))
-                            elif must_be_non_negative:
-                                if root >= -1e-11:
-                                    chosen = 0.0 if abs(root) < 1e-11 and abs(f(0.0)) <= verify_tol else max(0.0, root)
-                                    return ImplicitSolveResult(value=chosen, all_roots=(chosen,))
-                            else:
-                                chosen = 0.0 if abs(root) < 1e-11 and abs(f(0.0)) <= verify_tol else root
-                                return ImplicitSolveResult(value=chosen, all_roots=(chosen,))
-
-                    elif abs(a_coeff) > 1e-12 * scale_poly:
-                        # Квадратное уравнение A*x^2 + B*x + C = 0
-                        disc = b_coeff * b_coeff - 4.0 * a_coeff * c_coeff
-                        if disc >= -1e-11 * (scale_poly ** 2):
-                            sqrt_d = math.sqrt(max(0.0, disc))
-                            r1 = (-b_coeff - sqrt_d) / (2.0 * a_coeff)
-                            r2 = (-b_coeff + sqrt_d) / (2.0 * a_coeff)
-                            roots = sorted([r1, r2])
-
-                            # Отбираем корни, реально удовлетворяющие f(r) ≈ 0
-                            valid_roots = [r for r in roots if math.isfinite(r) and abs(f(r)) <= verify_tol]
-                            if valid_roots:
-                                if must_be_strictly_positive:
-                                    candidates = [r for r in valid_roots if r > 0.0]
-                                elif must_be_non_negative:
-                                    candidates = [r for r in valid_roots if r >= -1e-11]
-                                else:
-                                    candidates = valid_roots
-
-                                if candidates:
-                                    strict_pos = [
-                                        r for r in candidates
-                                        if r > 1e-12 * max(1.0, abs(candidates[-1]))
-                                    ]
-                                    warning = None
-
-                                    if len(strict_pos) == 2 and (
-                                        abs(strict_pos[1] - strict_pos[0])
-                                        > 1e-7 * max(abs(strict_pos[0]), abs(strict_pos[1]))
-                                    ):
-                                        chosen = strict_pos[0]
-                                        warning = (
-                                            f"Уравнение для {target_var.value} имеет два положительных корня "
-                                            f"({strict_pos[0]:.6g} и {strict_pos[1]:.6g}); выбран {chosen:.6g}"
-                                        )
-                                    elif must_be_non_negative:
-                                        chosen = strict_pos[0] if strict_pos else max(0.0, candidates[-1])
-                                    else:
-                                        # Для E_k = m*v^2/2 (корни -v и +v) берём положительный модуль
-                                        chosen = strict_pos[-1] if strict_pos else candidates[0]
-
-                                    if not must_be_strictly_positive and abs(chosen) < 1e-11 and abs(f(0.0)) <= verify_tol:
-                                        chosen = 0.0
-                                    return ImplicitSolveResult(
-                                        value=chosen,
-                                        all_roots=tuple(valid_roots),
-                                        warning=warning,
-                                    )
-    except Exception:
-        pass
-
-    # 3. Запасной численный метод Ньютона (для дробных, тригонометрических, корневых и микромасштабных формул)
-    if must_be_non_negative:
-        guesses = [1.0, 10.0, 0.1, 100.0, 1e-5, 1e5, 1e-12, 1e12, 1e-20, 1e-30]
-    else:
-        guesses = [1.0, 10.0, 0.1, -1.0, -10.0, 100.0, 1e-5, 1e5, 1e-15, 1e15]
-
-    for start_x in guesses:
-        x = start_x
+    if target_var == Variable.ANGLE:
+        # Monotone normal force laws on the physical interval.
+        left, right = 0., 90.
+        lo, hi = evaluate(left), evaluate(right)
+        if lo == hi or not min(lo, hi) <= expected_result <= max(lo, hi):
+            raise ValueError("Не удалось найти угол в диапазоне 0–90°")
         for _ in range(80):
-            if not math.isfinite(x):
-                break
+            mid = (left+right)/2
+            if (evaluate(mid) < expected_result) == (lo < hi):
+                left = mid
+            else:
+                right = mid
+        answer = result([0.,90.]) or result([(left+right)/2])
+        if answer:
+            return answer
+        raise ValueError("Нет физического решения для угла")
+
+    samples = {}
+    for x in (0., 1., 2., 3., -1., .5):
+        try:
+            samples[x] = evaluate(x)
+        except (ArithmeticError, ValueError):
+            continue
+    if len(samples) >= 3 and len(set(samples.values())) == 1:
+        raise ValueError("Уравнение не определяет искомую величину однозначно")
+
+    y = expected_result
+    if 0 in samples and 1 in samples and 2 in samples:
+        y0, y1, y2 = samples[0], samples[1], samples[2]
+        a = (y2 - y1 - (y1 - y0)) / 2
+        b = y1 - y0 - a
+        c = y0 - y
+        if abs(a) <= 1e-14 * abs(b):
+            if b:
+                answer = result([-c/b])
+                if answer:
+                    return answer
+        elif a:
+            answer = result(quadratic_roots(a, b, c))
+            if answer:
+                return answer
+
+    # y = k/x, k/x², k sqrt(x), k/sqrt(x) or k |x|. Avoid Newton at poles.
+    k = samples.get(1)
+    if k and y:
+        ratio = y/k
+        if ratio and math.isfinite(ratio):
+            for x in (1/ratio, math.sqrt(abs(1/ratio)), ratio*ratio,
+                      (1/ratio)*(1/ratio), ratio):
+                answer = result([x, -x])
+                if answer:
+                    return answer
+
+    # Non-polynomial relations. No absolute residual floor in SI units.
+    for start in (1., -1., 10., .1, 100., 1e-8, 1e8, 1e-18, 1e-30):
+        x = start
+        for _ in range(90):
             try:
-                y = f(x)
-            except Exception:
-                break
-            if not math.isfinite(y):
-                break
-
-            tol = max(1e-12 * abs(expected_result), 1e-35) if abs(expected_result) > 0.0 else 1e-12
-            if abs(y) <= tol:
-                if must_be_strictly_positive and x <= 0.0:
-                    try:
-                        if x != 0.0 and abs(f(abs(x))) <= tol:
-                            return ImplicitSolveResult(value=abs(x), all_roots=(abs(x),))
-                    except Exception:
-                        pass
+                if not math.isfinite(x):
                     break
-                if must_be_non_negative and x < 0.0:
-                    try:
-                        if abs(f(abs(x))) <= tol:
-                            return ImplicitSolveResult(value=abs(x), all_roots=(abs(x),))
-                    except Exception:
-                        pass
+                v = evaluate(x)
+                h = (abs(x) or 1.) * 1e-6
+                slope = (evaluate(x+h)-v)/h
+                if not slope or not math.isfinite(slope):
                     break
-                if not must_be_strictly_positive and abs(x) < 1e-11 and abs(expected_result) >= 1.0:
-                    try:
-                        if abs(f(0.0)) <= verify_tol:
-                            return ImplicitSolveResult(value=0.0, all_roots=(0.0,))
-                    except Exception:
-                        pass
-                return ImplicitSolveResult(value=x, all_roots=(x,))
-
-            h = max(abs(x) * 1e-7, 1e-18)
-            try:
-                y_plus = f(x + h)
-                df = (y_plus - y) / h
-            except Exception:
+                if agrees(x):
+                    return result([x, -x])
+                next_x = x - (v-y)/slope
+                if target_var in STRICTLY_POSITIVE_VARS and next_x <= 0:
+                    next_x = abs(x)/2
+                if x == next_x:
+                    break
+                x = next_x
+            except (ArithmeticError, ValueError):
                 break
+    raise ValueError(f"Не удалось однозначно выразить {target_var.value}")
 
-            if not math.isfinite(df) or abs(df) == 0.0:
-                break
 
-            x_next = x - y / df
-            if not math.isfinite(x_next):
-                break
-
-            if must_be_strictly_positive and x_next <= 0.0:
-                x_next = abs(x) * 0.5 if x > 0.0 else 1e-6
-            elif must_be_non_negative and x_next < 0.0:
-                x_next = abs(x) * 0.5 if x > 0.0 else 0.1
-
-            if abs(x_next - x) <= max(1e-12 * abs(x), 1e-35):
-                try:
-                    if abs(f(x_next)) <= verify_tol:
-                        if must_be_strictly_positive and x_next <= 0.0:
-                            break
-                        final_x = max(0.0, x_next) if must_be_non_negative else x_next
-                        return ImplicitSolveResult(value=final_x, all_roots=(final_x,))
-                except Exception:
-                    pass
-                break
-            x = x_next
-
-    raise ValueError(f"Не удалось численно выразить {target_var.value} (возможно, нет физического корня)")
+def quadratic_roots(a, b, c):
+    """Stable real roots, including zero and double roots."""
+    if not a:
+        return [-c/b] if b else []
+    scale = max(abs(a), abs(b), abs(c))
+    a,b,c = a/scale,b/scale,c/scale
+    disc = b*b - 4*a*c
+    if disc < -8 * math.ulp(abs(b*b)+abs(4*a*c)):
+        return []
+    q = -0.5 * (b + math.copysign(math.sqrt(max(disc, 0.)), b))
+    return [q/a, c/q] if q else [0.]
 
 
 def solve_implicit_for_var(

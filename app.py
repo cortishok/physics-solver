@@ -701,7 +701,14 @@ def main(page: ft.Page) -> None:
             if not k.strip() or not v.strip():
                 skipped_lines.append(line)
                 continue
+            if k.strip() in given_dict:
+                render_error(f"Величина {k.strip()} задана дважды.")
+                return
             given_dict[k.strip()] = v.strip()
+
+        if skipped_lines:
+            render_error("Исправьте строки в Дано: " + "; ".join(skipped_lines))
+            return
 
         if not given_dict:
             render_error("В поле «Дано» используйте формат «величина = значение» (например: m = 2 кг).")
@@ -721,10 +728,7 @@ def main(page: ft.Page) -> None:
             return
 
         if res.get("error"):
-            err_msg = str(res["error"])
-            if skipped_lines:
-                err_msg += "\n\nПропущены строки без «=»: " + "; ".join(skipped_lines)
-            render_error(err_msg)
+            render_error(str(res["error"]))
             return
 
         base, accent, _, _ = get_palette()
@@ -783,10 +787,6 @@ def main(page: ft.Page) -> None:
         )
 
         all_warnings = list(res.get("warnings") or [])
-        if skipped_lines:
-            all_warnings.append(
-                "Пропущены некорректные строки в «Дано» (нет «=»): " + "; ".join(skipped_lines)
-            )
         if all_warnings:
             warn_text = "\n".join(f"• {w}" for w in all_warnings)
             result_column.controls.append(
